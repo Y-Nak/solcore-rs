@@ -41,6 +41,51 @@ pub(crate) fn maybe_emit_abi_outputs(
     Ok(())
 }
 
+/// Writes the K document of every library reachable from the entry file.
+pub(crate) fn maybe_emit_k_outputs(
+    db: &DriverDb,
+    entry_file: SourceFile,
+    args: &Args,
+) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+
+    if !args.emit_k {
+        return Ok(());
+    }
+    let module = parser::parse_file_to_hir(db, entry_file).module(db);
+    let sha256 = |bytes: &[u8]| {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    for document in specialize::k_documents(db, module, &sha256) {
+        let filename = format!("{}.k.json", document.library);
+        write_output_file(
+            &PathBuf::from(filename),
+            args.output_dir.as_deref(),
+            &document.text,
+        )?;
+        eprintln!(
+            "k: {}: {} functions with a body, {} without ({})",
+            document.library,
+            document.written,
+            document.refused.len(),
+            document.hash
+        );
+        let mut forms = std::collections::BTreeMap::<&str, usize>::new();
+        for (_, form) in &document.refused {
+            *forms.entry(form.as_str()).or_default() += 1;
+        }
+        let mut forms = forms.into_iter().collect::<Vec<_>>();
+        forms.sort_by(|left, right| right.1.cmp(&left.1));
+        for (form, count) in forms {
+            eprintln!("k:   {count:5}  {form}");
+        }
+    }
+    Ok(())
+}
+
 fn format_abi_collection_error(error: compiler::AbiCollectionError) -> String {
     match error {
         compiler::AbiCollectionError::MissingModuleSource { module } => format!(

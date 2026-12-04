@@ -39,6 +39,8 @@ pub(crate) struct Args {
     pub(crate) output_dir: Option<PathBuf>,
     /// Emits one ABI JSON file per reachable local contract.
     pub(crate) emit_abi: bool,
+    /// Writes one K document per reachable library (`<library>.k.json`).
+    pub(crate) emit_k: bool,
     /// Optional Hull output target.
     pub(crate) emit_hull: Option<EmitTarget>,
     /// Optional Yul output target.
@@ -110,6 +112,7 @@ pub(crate) fn parse_args(args: Vec<OsString>) -> Result<ParsedArgs, String> {
     let mut warning_policy = WarningPolicy::Default;
     let mut output_dir = None;
     let mut emit_abi = false;
+    let mut emit_k = false;
     let mut emit_hull = None;
     let mut emit_yul = None;
     let mut emit_sonatina = None;
@@ -236,6 +239,9 @@ pub(crate) fn parse_args(args: Vec<OsString>) -> Result<ParsedArgs, String> {
             }
             Some("--abi") => {
                 emit_abi = true;
+            }
+            Some("--emit-k") => {
+                emit_k = true;
             }
             Some("--emit-hull") => {
                 emit_hull = Some(EmitTarget::Stdout);
@@ -413,6 +419,7 @@ pub(crate) fn parse_args(args: Vec<OsString>) -> Result<ParsedArgs, String> {
         warning_policy,
         output_dir,
         emit_abi,
+        emit_k,
         emit_hull,
         emit_yul,
         emit_sonatina,

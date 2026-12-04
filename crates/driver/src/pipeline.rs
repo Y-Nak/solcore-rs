@@ -7,7 +7,9 @@ use crate::{
     args::{ParsedArgs, help_text, parse_args, usage_text},
     db::DriverDb,
     diagnostics::{apply_warning_policy, render_diagnostics},
-    emit::{BackendFailure, maybe_emit_abi_outputs, maybe_emit_backend_outputs},
+    emit::{
+        BackendFailure, maybe_emit_abi_outputs, maybe_emit_backend_outputs, maybe_emit_k_outputs,
+    },
     modules::load_reachable_modules,
     paths::{
         absolutize, module_fs_snapshot_for_roots, resolve_main_root, resolve_std_root,
@@ -146,6 +148,10 @@ pub(crate) fn run_compiler() {
                 eprintln!("{message}");
                 std::process::exit(1);
             }
+        }
+        if let Err(message) = maybe_emit_k_outputs(&db, entry_file, &args) {
+            eprintln!("{message}");
+            std::process::exit(1);
         }
         match maybe_emit_backend_outputs(&db, entry_file, &args) {
             Ok(mut diagnostics) => {

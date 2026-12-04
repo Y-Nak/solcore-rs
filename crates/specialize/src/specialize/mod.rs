@@ -66,11 +66,13 @@ mod dictionary;
 mod driver;
 mod evidence;
 mod intrinsics;
+mod kdoc;
 mod naming;
 mod products;
 mod ty_subst;
 
 use body::{BinOpExpr, BodyCtx, BodyIndex};
+pub use kdoc::{KDocument, k_documents};
 pub use diagnostics::{RuntimeFunctionChoiceIssue, SpecializeDiagnostic, SpecializeDiagnosticKind};
 use dictionary::{Evidence, MethodEvidence};
 use driver::{

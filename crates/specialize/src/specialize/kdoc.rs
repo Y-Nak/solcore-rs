@@ -1,0 +1,3096 @@
+//! The K document (draft): the typed program before specialization, written
+//! as data for a proof environment to load.
+//!
+//! One document is written for each library reachable from the entry module.
+//! Nothing here specializes: the writer reads the index, the inference
+//! results and the evidence the specializer starts from, and writes every
+//! function generically. A function whose body has a form the writer does not
+//! write yet keeps its signature and says which form it was (`refused`).
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
+
+use hir::{
+    anchor::DefKind,
+    ast::{
+        function::{AssignOp, YulExpr, YulExprKind, YulLitKind, YulStmt, YulStmtKind},
+        item::ContractDef,
+    },
+};
+
+use super::{
+    body::{storage_collection_element_ref_ty, ty_is_storage_array, ty_is_storage_collection},
+    driver::FunctionInfoKind,
+    *,
+};
+
+/// A JSON value whose members keep the order they were written in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KJson {
+    Bool(bool),
+    Num(u64),
+    Str(String),
+    Arr(Vec<KJson>),
+    Obj(Vec<(String, KJson)>),
+}
+
+impl KJson {
+    fn write(&self, out: &mut String, sorted: bool) {
+        match self {
+            KJson::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+            KJson::Num(value) => out.push_str(&value.to_string()),
+            KJson::Str(value) => write_json_string(out, value),
+            KJson::Arr(items) => {
+                out.push('[');
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    item.write(out, sorted);
+                }
+                out.push(']');
+            }
+            KJson::Obj(members) => {
+                let mut order = members.iter().collect::<Vec<_>>();
+                if sorted {
+                    order.sort_by(|left, right| left.0.cmp(&right.0));
+                }
+                out.push('{');
+                for (index, (name, value)) in order.into_iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    write_json_string(out, name);
+                    out.push(':');
+                    value.write(out, sorted);
+                }
+                out.push('}');
+            }
+        }
+    }
+
+    fn compact(&self) -> String {
+        let mut out = String::new();
+        self.write(&mut out, false);
+        out
+    }
+}
+
+fn write_json_string(out: &mut String, value: &str) {
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            ch if (' '..='~').contains(&ch) => out.push(ch),
+            ch => {
+                let mut units = [0u16; 2];
+                for unit in ch.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+        }
+    }
+    out.push('"');
+}
+
+fn s(value: impl Into<String>) -> KJson {
+    KJson::Str(value.into())
+}
+
+fn n(value: usize) -> KJson {
+    KJson::Num(value as u64)
+}
+
+fn a(items: Vec<KJson>) -> KJson {
+    KJson::Arr(items)
+}
+
+fn o(members: Vec<(&str, KJson)>) -> KJson {
+    KJson::Obj(
+        members
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    )
+}
+
+/// One library's document.
+#[derive(Debug, Clone)]
+pub struct KDocument {
+    /// The library: `main`, `std` or an external library's name.
+    pub library: String,
+    /// The document's text.
+    pub text: String,
+    /// The hash of the document's content without its `hash` member.
+    pub hash: String,
+    /// How many functions have a body in the document.
+    pub written: usize,
+    /// The functions written without a body, each with the form refused.
+    pub refused: Vec<(String, String)>,
+}
+
+struct Sections {
+    library: String,
+    sources: Vec<KJson>,
+    adts: Vec<KJson>,
+    traits: Vec<KJson>,
+    impls: Vec<KJson>,
+    functions: Vec<KJson>,
+    contracts: Vec<KJson>,
+    depends: BTreeSet<String>,
+    written: usize,
+    refused: Vec<(String, String)>,
+}
+
+/// Writes the K document of every library reachable from `module`.
+///
+/// `sha256` gives the lowercase hexadecimal SHA-256 of its argument. The
+/// documents come in an order in which each follows those it depends on.
+pub fn k_documents<'db>(
+    db: &'db dyn Db,
+    module: Module<'db>,
+    sha256: &dyn Fn(&[u8]) -> String,
+) -> Vec<KDocument> {
+    let prepared = prepare_module(db, module);
+    let driver = Driver::new(db, prepared, SpecializeOptions::default());
+    let mut generated = FxHashMap::default();
+    for module in &driver.modules {
+        let source = parse_file_to_hir(db, module.def_id_value(db).file(db)).module(db);
+        for origin in prepare_module(db, source).origins(db).entries() {
+            generated.insert(origin.def, (origin.kind, origin.contract));
+        }
+    }
+    let mut writer = Writer {
+        driver,
+        generated,
+        used: RefCell::new(BTreeSet::new()),
+    };
+
+    let mut by_library = BTreeMap::<String, Vec<(Vec<String>, Module<'db>)>>::new();
+    for module in writer.driver.modules.clone() {
+        let (library, path) = writer.library_of(module.def_id_value(db).file(db));
+        by_library.entry(library).or_default().push((path, module));
+    }
+
+    let mut pending = Vec::new();
+    for (library, mut modules) in by_library {
+        modules.sort_by(|left, right| left.0.cmp(&right.0));
+        writer.used.borrow_mut().clear();
+        let mut sections = Sections {
+            library: library.clone(),
+            sources: Vec::new(),
+            adts: Vec::new(),
+            traits: Vec::new(),
+            impls: Vec::new(),
+            functions: Vec::new(),
+            contracts: Vec::new(),
+            depends: BTreeSet::new(),
+            written: 0,
+            refused: Vec::new(),
+        };
+        for (path, module) in modules {
+            let file = module.def_id_value(db).file(db);
+            let content = file.content(db).clone().unwrap_or_default();
+            sections.sources.push(o(vec![
+                ("module", a(path.iter().map(s).collect())),
+                ("path", s(format!("{}.sol", path.join("/")))),
+                ("hash", s(sha256(content.as_bytes()))),
+            ]));
+            for item in module.items(db).clone() {
+                writer.item(module, item, &mut sections);
+            }
+        }
+        sections.depends = writer.used.borrow().clone();
+        sections.depends.remove(&library);
+        pending.push(sections);
+    }
+
+    let mut hashes = BTreeMap::<String, String>::new();
+    let mut documents = Vec::new();
+    while !pending.is_empty() {
+        let ready = pending
+            .iter()
+            .position(|sections| sections.depends.iter().all(|dep| hashes.contains_key(dep)))
+            .unwrap_or(0);
+        let sections = pending.remove(ready);
+        let depends = sections
+            .depends
+            .iter()
+            .map(|dep| {
+                o(vec![
+                    ("library", s(dep)),
+                    ("hash", s(hashes.get(dep).cloned().unwrap_or_default())),
+                ])
+            })
+            .collect::<Vec<_>>();
+        let head = vec![
+            ("format", s("solcore.k/1")),
+            ("library", s(&sections.library)),
+            (
+                "compiler",
+                s(format!("solcore-rs {}", env!("CARGO_PKG_VERSION"))),
+            ),
+        ];
+        let lists = vec![
+            ("sources", sections.sources),
+            ("depends", depends),
+            ("adts", sections.adts),
+            ("traits", sections.traits),
+            ("impls", sections.impls),
+            ("functions", sections.functions),
+            ("contracts", sections.contracts),
+        ];
+
+        let mut canonical = String::new();
+        o(head
+            .iter()
+            .cloned()
+            .chain(lists.iter().map(|(name, items)| (*name, a(items.clone()))))
+            .collect())
+        .write(&mut canonical, true);
+        let hash = sha256(canonical.as_bytes());
+
+        let mut text = String::from("{\n");
+        for (name, value) in &head {
+            text.push_str(&format!(" \"{name}\": {},\n", value.compact()));
+        }
+        text.push_str(&format!(" \"hash\": {},\n", s(&hash).compact()));
+        for (index, (name, items)) in lists.iter().enumerate() {
+            text.push_str(&format!(" \"{name}\": ["));
+            for (item_index, item) in items.iter().enumerate() {
+                text.push_str(if item_index == 0 { "\n  " } else { ",\n  " });
+                text.push_str(&item.compact());
+            }
+            text.push_str(if items.is_empty() { "]" } else { "\n ]" });
+            text.push_str(if index + 1 == lists.len() { "\n" } else { ",\n" });
+        }
+        text.push_str("}\n");
+
+        hashes.insert(sections.library.clone(), hash.clone());
+        documents.push(KDocument {
+            library: sections.library,
+            text,
+            hash,
+            written: sections.written,
+            refused: sections.refused,
+        });
+    }
+    documents
+}
+
+/// Why a part of the document is not written: the form it would need.
+type Refused = String;
+type R<T> = Result<T, Refused>;
+
+fn refuse<T>(form: impl Into<String>) -> R<T> {
+    Err(form.into())
+}
+
+fn library_name(library: &LibraryId) -> String {
+    match library {
+        LibraryId::Main => "main".to_owned(),
+        LibraryId::Std => "std".to_owned(),
+        LibraryId::External(name) => name.clone(),
+    }
+}
+
+struct Writer<'db> {
+    driver: Driver<'db>,
+    /// The definitions made before type checking, each with its contract.
+    generated: FxHashMap<DefId<'db>, (GeneratedOriginKind, DefId<'db>)>,
+    /// The libraries named while the current document is written.
+    used: RefCell<BTreeSet<String>>,
+}
+
+impl<'db> Writer<'db> {
+    fn db(&self) -> &'db dyn Db {
+        self.driver.db
+    }
+
+    fn library_of(&self, file: SourceFile) -> (String, Vec<String>) {
+        let db = self.db();
+        match module_id_for_source_file(db, file) {
+            Some(module) => (
+                library_name(module.library(db)),
+                module.logical_path(db).clone(),
+            ),
+            None => {
+                let path = file.url(db).path().to_owned();
+                let stem = path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&path)
+                    .trim_end_matches(".sol")
+                    .to_owned();
+                ("main".to_owned(), vec![stem])
+            }
+        }
+    }
+
+    /// `library:module.path.item`.
+    fn def_name(&self, def: DefId<'db>) -> String {
+        let db = self.db();
+        let (library, path) = self.library_of(def.file(db));
+        self.used.borrow_mut().insert(library.clone());
+        let mut parts = Vec::new();
+        let mut current = Some(def);
+        while let Some(def) = current {
+            match def.kind(db) {
+                DefKind::Module => break,
+                DefKind::Instance => parts.push(self.impl_item(def)),
+                // The source's constructor, as the function made of its body.
+                DefKind::Function
+                    if matches!(
+                        self.generated.get(&def),
+                        Some((GeneratedOriginKind::ContractConstructorInit, _))
+                    ) =>
+                {
+                    parts.push("constructor".to_owned())
+                }
+                kind => parts.push(
+                    def.name(db)
+                        .unwrap_or_else(|| format!("{kind:?}").to_lowercase()),
+                ),
+            }
+            current = def.owner(db);
+        }
+        parts.reverse();
+        let path = path.into_iter().chain(parts).collect::<Vec<_>>().join(".");
+        format!("{library}:{path}")
+    }
+
+    /// `impl#Trait<head>`, the head's types as the impl was lowered.
+    fn impl_item(&self, def: DefId<'db>) -> String {
+        let db = self.db();
+        let head = match self.driver.instances.get(&def) {
+            Some(info) => match info.head.kind(db) {
+                PredKind::InClass { class, main, args } => {
+                    let class = match class {
+                        ClassId::Builtin(class) => class.name().to_owned(),
+                        ClassId::User(class) => class.name(db).unwrap_or_default(),
+                    };
+                    let tys = std::iter::once(main)
+                        .chain(args.iter())
+                        .map(|ty| self.head_ty(*ty))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!("{class}<{tys}>")
+                }
+                _ => def.name(db).unwrap_or_default(),
+            },
+            None => def.name(db).unwrap_or_default(),
+        };
+        match def.disambiguator(db).as_u32() {
+            0 => format!("impl#{head}"),
+            ordinal => format!("impl#{head}#{ordinal}"),
+        }
+    }
+
+    fn head_ty(&self, ty: Ty<'db>) -> String {
+        let db = self.db();
+        let list = |tys: &[Ty<'db>]| {
+            tys.iter()
+                .map(|ty| self.head_ty(*ty))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        match ty.kind(db) {
+            TyKind::Error => "<error>".to_owned(),
+            TyKind::Unknown => "_".to_owned(),
+            TyKind::BoundVar(var) => format!("${}", var.index),
+            TyKind::Named { ctor, args } => {
+                let name = match ctor {
+                    TyCtor::Builtin(BuiltinTyCtor::Unit) => return "()".to_owned(),
+                    TyCtor::Builtin(BuiltinTyCtor::Pair) => return format!("({})", list(args)),
+                    TyCtor::Builtin(ctor) => ctor.name().to_owned(),
+                    TyCtor::User(user) => user.def.name(db).unwrap_or_default(),
+                };
+                if args.is_empty() {
+                    name
+                } else {
+                    format!("{name}({})", list(args))
+                }
+            }
+            TyKind::Function { params, ret } => {
+                format!("fn({})->{}", list(params), self.head_ty(*ret))
+            }
+            TyKind::Tuple(elems) => format!("({})", list(elems)),
+            TyKind::Comptime(inner) => format!("comptime({})", self.head_ty(*inner)),
+        }
+    }
+
+    fn ty(&self, ty: Ty<'db>) -> R<KJson> {
+        let db = self.db();
+        let builtin = |name: &str| Ok(o(vec![("builtin", s(name))]));
+        match ty.kind(db) {
+            TyKind::Error => refuse("a type that is an error"),
+            TyKind::Unknown => refuse("a type that is not known"),
+            TyKind::BoundVar(var) => Ok(o(vec![("var", n(var.index as usize))])),
+            TyKind::Named { ctor, args } => match ctor {
+                TyCtor::Builtin(BuiltinTyCtor::Word) => builtin("word"),
+                TyCtor::Builtin(BuiltinTyCtor::Unit) => builtin("unit"),
+                TyCtor::Builtin(BuiltinTyCtor::Bool) => builtin("bool"),
+                TyCtor::Builtin(BuiltinTyCtor::String) => builtin("string"),
+                TyCtor::Builtin(BuiltinTyCtor::Integer) => builtin("integer"),
+                TyCtor::Builtin(BuiltinTyCtor::Pair) => Ok(o(vec![("pair", self.tys(args)?)])),
+                TyCtor::Builtin(BuiltinTyCtor::Sum) => Ok(o(vec![("sum", self.tys(args)?)])),
+                TyCtor::User(user) => match user.kind {
+                    UserTyCtorKind::Adt => Ok(o(vec![
+                        ("adt", s(self.def_name(user.def))),
+                        ("args", self.tys(args)?),
+                    ])),
+                    UserTyCtorKind::Alias => refuse("a type alias left in a type"),
+                    UserTyCtorKind::Contract => Ok(o(vec![
+                        ("contract", s(self.def_name(user.def))),
+                        ("args", self.tys(args)?),
+                    ])),
+                },
+            },
+            TyKind::Function { params, ret } => Ok(o(vec![(
+                "fn",
+                o(vec![("params", self.tys(params)?), ("ret", self.ty(*ret)?)]),
+            )])),
+            TyKind::Tuple(elems) => match elems.split_first() {
+                None => builtin("unit"),
+                Some((head, [])) => self.ty(*head),
+                Some((head, tail)) => Ok(o(vec![(
+                    "pair",
+                    a(vec![self.ty(*head)?, self.ty(Ty::tuple(db, tail.to_vec()))?]),
+                )])),
+            },
+            TyKind::Comptime(inner) => Ok(o(vec![("comptime", self.ty(*inner)?)])),
+        }
+    }
+
+    fn tys(&self, tys: &[Ty<'db>]) -> R<KJson> {
+        Ok(a(tys
+            .iter()
+            .map(|ty| self.ty(*ty))
+            .collect::<R<Vec<_>>>()?))
+    }
+
+    fn pred(&self, pred: Pred<'db>) -> R<KJson> {
+        let db = self.db();
+        match pred.kind(db) {
+            PredKind::InClass { class, main, args } => Ok(o(vec![
+                (
+                    "trait",
+                    match class {
+                        ClassId::Builtin(class) => o(vec![("builtin", s(class.name()))]),
+                        ClassId::User(class) => s(self.def_name(*class)),
+                    },
+                ),
+                ("main", self.ty(*main)?),
+                ("args", self.tys(args)?),
+            ])),
+            PredKind::Eq { .. } => refuse("an equality between types as an assumption"),
+            PredKind::Error => refuse("an assumption that is an error"),
+        }
+    }
+
+    fn preds(&self, preds: &[Pred<'db>]) -> R<KJson> {
+        Ok(a(preds
+            .iter()
+            .map(|pred| self.pred(*pred))
+            .collect::<R<Vec<_>>>()?))
+    }
+
+    fn origin(&self, def: DefId<'db>) -> KJson {
+        match self.generated.get(&def) {
+            None | Some((GeneratedOriginKind::ContractConstructorInit, _)) => {}
+            Some((kind, contract)) => {
+                return o(vec![(
+                    "generated",
+                    o(vec![
+                        ("kind", s(format!("{kind:?}"))),
+                        ("from", s(self.def_name(*contract))),
+                    ]),
+                )]);
+            }
+        }
+        let (_, path) = self.library_of(def.file(self.db()));
+        o(vec![(
+            "source",
+            o(vec![("module", a(path.iter().map(s).collect()))]),
+        )])
+    }
+
+    fn type_var_names(&self, vars: &[hir_nameres::TypeVarBinding<'db>]) -> KJson {
+        a(vars
+            .iter()
+            .map(|var| s(ident_text(self.db(), &var.name)))
+            .collect())
+    }
+
+    fn item(&mut self, module: Module<'db>, item: Item<'db>, sections: &mut Sections) {
+        let db = self.db();
+        match item {
+            Item::FunctionDef(function) => {
+                let function = self.function(function.def_id_value(db), sections);
+                sections.functions.push(function);
+            }
+            Item::ContractDef(contract) => {
+                let inherited =
+                    type_var_bindings(contract.def_id_value(db), contract.ty_param_elems(db));
+                let entry = self.contract(module, contract, sections);
+                sections.contracts.push(entry);
+                for item in contract.items(db).clone() {
+                    match item {
+                        ContractItem::FunctionDef(function) => {
+                            let function = self.function(function.def_id_value(db), sections);
+                            sections.functions.push(function);
+                        }
+                        ContractItem::AdtDef(adt) => {
+                            let adt = self.adt(module, adt, &inherited);
+                            sections.adts.push(adt);
+                        }
+                        ContractItem::TypeAlias(_) | ContractItem::Error { .. } => {}
+                    }
+                }
+            }
+            Item::InstanceDef(instance) => {
+                sections.impls.push(self.instance(instance));
+                for method in instance.methods(db).clone() {
+                    let function = self.function(method.def_id_value(db), sections);
+                    sections.functions.push(function);
+                }
+            }
+            Item::AdtDef(adt) => {
+                let adt = self.adt(module, adt, &[]);
+                sections.adts.push(adt);
+            }
+            Item::ClassDef(class) => {
+                let class = self.class(module, class);
+                sections.traits.push(class);
+            }
+            Item::TypeAlias(_)
+            | Item::Import(_)
+            | Item::Export(_)
+            | Item::Pragma(_)
+            | Item::Error { .. } => {}
+        }
+    }
+
+    fn adt(
+        &mut self,
+        module: Module<'db>,
+        adt: AdtDef<'db>,
+        inherited: &[hir_nameres::TypeVarBinding<'db>],
+    ) -> KJson {
+        let db = self.db();
+        let def = adt.def_id_value(db);
+        let mut type_vars = inherited.to_vec();
+        type_vars.extend(type_var_bindings(def, adt.ty_param_elems(db)));
+        let mut members = vec![
+            ("name", s(self.def_name(def))),
+            ("typeParams", self.type_var_names(&type_vars)),
+            (
+                "derives",
+                a(adt
+                    .derives(db)
+                    .iter()
+                    .map(|derive| s(ident_text(db, derive)))
+                    .collect()),
+            ),
+        ];
+        match self.adt_ctors(module, adt, &type_vars) {
+            Ok(ctors) => members.push(("ctors", ctors)),
+            Err(form) => members.push(("refused", s(form))),
+        }
+        o(members)
+    }
+
+    fn adt_ctors(
+        &self,
+        module: Module<'db>,
+        adt: AdtDef<'db>,
+        type_vars: &[hir_nameres::TypeVarBinding<'db>],
+    ) -> R<KJson> {
+        let db = self.db();
+        let Some(resolution) = self.driver.try_module_resolution(module) else {
+            return refuse("a module without name resolution");
+        };
+        let lowerer = TypeLowering::from_item_resolutions(
+            db,
+            &resolution.item_resolutions,
+            BinderEnv::from_type_vars(type_vars),
+        );
+        let mut normalizer = AliasNormalizer::new(db, module, &resolution.item_resolutions);
+        let mut ctors = Vec::new();
+        for ctor in adt.ctors(db) {
+            let lowered = lowerer.lower_adt_ctor(adt, ctor);
+            let scheme = normalizer.normalize_scheme(lowered.scheme);
+            let fields = match scheme.body(db).ty(db).kind(db) {
+                TyKind::Function { params, .. } => params.clone(),
+                _ => Vec::new(),
+            };
+            let mut members = vec![
+                ("name", s(ident_text(db, &ctor.name))),
+                ("fields", self.tys(&fields)?),
+            ];
+            if let Some(names) = &ctor.field_names {
+                members.push((
+                    "fieldNames",
+                    a(names.iter().map(|name| s(ident_text(db, name))).collect()),
+                ));
+            }
+            ctors.push(o(members));
+        }
+        Ok(a(ctors))
+    }
+
+    fn class(&mut self, module: Module<'db>, class: hir::ast::item::ClassDef<'db>) -> KJson {
+        let db = self.db();
+        let def = class.def_id_value(db);
+        let class_vars = type_var_bindings(def, class.type_var_elems(db));
+        let mut members = vec![
+            ("name", s(self.def_name(def))),
+            ("typeParams", self.type_var_names(&class_vars)),
+        ];
+        match self.class_parts(module, class, &class_vars) {
+            Ok(parts) => members.extend(parts),
+            Err(form) => members.push(("refused", s(form))),
+        }
+        o(members)
+    }
+
+    fn class_parts(
+        &self,
+        module: Module<'db>,
+        class: hir::ast::item::ClassDef<'db>,
+        class_vars: &[hir_nameres::TypeVarBinding<'db>],
+    ) -> R<Vec<(&'static str, KJson)>> {
+        let db = self.db();
+        let Some(resolution) = self.driver.try_module_resolution(module) else {
+            return refuse("a module without name resolution");
+        };
+        let mut normalizer = AliasNormalizer::new(db, module, &resolution.item_resolutions);
+        let lowerer = TypeLowering::from_item_resolutions(
+            db,
+            &resolution.item_resolutions,
+            BinderEnv::from_type_vars(class_vars),
+        );
+        let head = normalizer.normalize_pred(lowerer.lower_pred(class.head(db)));
+        let supers = class
+            .super_preds(db)
+            .iter()
+            .map(|pred| normalizer.normalize_pred(lowerer.lower_pred(*pred)))
+            .collect::<Vec<_>>();
+        let mut methods = Vec::new();
+        for sig in class.methods(db) {
+            let type_vars = hir_ty::class_method_type_vars(db, class, sig);
+            let lowerer = TypeLowering::from_item_resolutions(
+                db,
+                &resolution.item_resolutions,
+                BinderEnv::from_type_vars(&type_vars),
+            );
+            let scheme = normalizer.normalize_scheme(lowerer.lower_class_method(class, sig));
+            let body = scheme.body(db);
+            let TyKind::Function { params, ret } = body.ty(db).kind(db) else {
+                return refuse("a method whose type is not a function's");
+            };
+            let names = param_names(db, sig.params.atom());
+            let params = names
+                .iter()
+                .zip(params)
+                .map(|(name, ty)| Ok(o(vec![("name", s(name)), ("ty", self.ty(*ty)?)])))
+                .collect::<R<Vec<_>>>()?;
+            methods.push(o(vec![
+                ("name", s(ident_text(db, &sig.name))),
+                (
+                    "typeParams",
+                    self.type_var_names(&type_vars[class_vars.len()..]),
+                ),
+                ("preds", self.preds(&body.preds(db)[1..])?),
+                ("params", a(params)),
+                ("ret", self.ty(*ret)?),
+            ]));
+        }
+        Ok(vec![
+            ("head", self.pred(head)?),
+            ("supers", self.preds(&supers)?),
+            ("methods", a(methods)),
+        ])
+    }
+
+    /// The position of the assumption `pred` among those of `class`.
+    fn super_index(&self, class: DefId<'db>, pred: Pred<'db>) -> R<usize> {
+        let db = self.db();
+        let PredKind::InClass { class: wanted, .. } = pred.kind(db) else {
+            return refuse("evidence from a trait's assumption that is not a trait's");
+        };
+        let Some(info) = self.driver.classes.get(&class) else {
+            return refuse("evidence from the assumption of a trait that is not indexed");
+        };
+        let Some(resolution) = self.driver.try_module_resolution(info.module) else {
+            return refuse("a module without name resolution");
+        };
+        let class_vars = type_var_bindings(class, info.class.type_var_elems(db));
+        let lowerer = TypeLowering::from_item_resolutions(
+            db,
+            &resolution.item_resolutions,
+            BinderEnv::from_type_vars(&class_vars),
+        );
+        let found = info
+            .class
+            .super_preds(db)
+            .iter()
+            .enumerate()
+            .filter(|(_, super_pred)| {
+                matches!(
+                    lowerer.lower_pred(**super_pred).kind(db),
+                    PredKind::InClass { class, .. } if class == wanted
+                )
+            })
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        match found.as_slice() {
+            [index] => Ok(*index),
+            _ => refuse("evidence from a trait's assumption that is not one of its own"),
+        }
+    }
+
+    fn std_class(&self, name: &str) -> R<DefId<'db>> {
+        let db = self.db();
+        match self
+            .driver
+            .classes
+            .keys()
+            .find(|def| is_canonical_std_def_named(db, **def, name))
+        {
+            Some(def) => Ok(*def),
+            None => refuse(format!("std's trait {name}, not reachable")),
+        }
+    }
+
+    fn std_adt_ty(&self, name: &str, args: Vec<Ty<'db>>) -> R<(DefId<'db>, Ty<'db>)> {
+        let db = self.db();
+        match self
+            .driver
+            .adts
+            .keys()
+            .find(|def| is_canonical_std_def_named(db, **def, name))
+        {
+            Some(def) => Ok((
+                *def,
+                Ty::named(
+                    db,
+                    TyCtor::User(UserTyCtor {
+                        def: *def,
+                        kind: UserTyCtorKind::Adt,
+                    }),
+                    args,
+                ),
+            )),
+            None => refuse(format!("std's type {name}, not reachable")),
+        }
+    }
+
+    /// The assumption a trait's method needs when it is used at `callee_ty`.
+    fn method_pred(&self, class: DefId<'db>, method: &str, callee_ty: Ty<'db>) -> R<Pred<'db>> {
+        let db = self.db();
+        let Some(info) = self.driver.classes.get(&class) else {
+            return refuse("a trait that is not indexed");
+        };
+        let Some(sig) = info
+            .class
+            .methods(db)
+            .iter()
+            .find(|candidate| ident_text(db, &candidate.name) == method)
+        else {
+            return refuse(format!("the method {method}, not in its trait"));
+        };
+        let Some(resolution) = self.driver.try_module_resolution(info.module) else {
+            return refuse("a module without name resolution");
+        };
+        let type_vars = hir_ty::class_method_type_vars(db, info.class, sig);
+        let lowerer = TypeLowering::from_item_resolutions(
+            db,
+            &resolution.item_resolutions,
+            BinderEnv::from_type_vars(&type_vars),
+        );
+        let mut normalizer = AliasNormalizer::new(db, info.module, &resolution.item_resolutions);
+        let scheme = normalizer.normalize_scheme(lowerer.lower_class_method(info.class, sig));
+        let mut subst = TySubst::default();
+        if !subst.match_ty(db, scheme.body(db).ty(db), callee_ty) {
+            return refuse(format!("the method {method} at a type that is not its own"));
+        }
+        match scheme.body(db).preds(db).first() {
+            Some(pred) => Ok(subst.apply_pred(db, *pred)),
+            None => refuse("a method without its trait's assumption"),
+        }
+    }
+
+    /// The evidence of an assumption without type parameters.
+    fn solve(&self, env: hir_ty::TraitEnvId<'db>, pred: Pred<'db>) -> R<LogicalEvidence<'db>> {
+        let db = self.db();
+        if !pred_is_closed(db, pred) {
+            return refuse("a place in storage at a type with parameters");
+        }
+        match solve(db, env, canonical_goal(db, pred)) {
+            Solution::Unique { evidence, .. } => Ok(evidence),
+            Solution::Ambiguous { .. } => refuse("a place in storage with more than one impl"),
+            Solution::NoSolution => refuse("a place in storage without an impl"),
+        }
+    }
+
+    /// std's function `name` and the assumptions it has when used at `callee_ty`.
+    fn std_function_preds(
+        &self,
+        name: &str,
+        callee_ty: Ty<'db>,
+    ) -> R<(DefId<'db>, Vec<Pred<'db>>)> {
+        let db = self.db();
+        let Some(def) = self
+            .driver
+            .functions
+            .keys()
+            .copied()
+            .find(|def| is_canonical_std_def_named(db, *def, name))
+        else {
+            return refuse(format!("std's function {name}, not reachable"));
+        };
+        let Some(scheme) = module_id_for_source_file(db, def.file(db))
+            .and_then(|module| hir_ty::function_scheme(db, module, def))
+        else {
+            return refuse(format!("std's function {name}, without a type"));
+        };
+        let mut subst = TySubst::default();
+        if !subst.match_ty(db, scheme.body(db).ty(db), callee_ty) {
+            return refuse(format!("std's function {name} at a type that is not its own"));
+        }
+        let preds = scheme
+            .body(db)
+            .preds(db)
+            .iter()
+            .filter(|pred| matches!(pred.kind(db), PredKind::InClass { .. }))
+            .map(|pred| subst.apply_pred(db, *pred))
+            .collect();
+        Ok((def, preds))
+    }
+
+    fn contract_of(&self, contract: DefId<'db>) -> R<(Module<'db>, ContractDef<'db>)> {
+        let db = self.db();
+        let found = self.driver.modules.iter().find_map(|module| {
+            module.items(db).iter().find_map(|item| match item {
+                Item::ContractDef(candidate) if candidate.def_id_value(db) == contract => {
+                    Some((*module, *candidate))
+                }
+                _ => None,
+            })
+        });
+        match found {
+            Some(found) => Ok(found),
+            None => refuse("a field of a contract that is not indexed"),
+        }
+    }
+
+    fn field_tys(&self, module: Module<'db>, contract: ContractDef<'db>) -> R<Vec<Ty<'db>>> {
+        let db = self.db();
+        if !contract.ty_param_elems(db).is_empty() {
+            return refuse("a field of a contract with type parameters");
+        }
+        let Some(resolution) = self.driver.try_module_resolution(module) else {
+            return refuse("a module without name resolution");
+        };
+        let lowerer = TypeLowering::from_item_resolutions(
+            db,
+            &resolution.item_resolutions,
+            BinderEnv::from_type_vars(&[]),
+        );
+        let mut normalizer = AliasNormalizer::new(db, module, &resolution.item_resolutions);
+        Ok(contract
+            .fields(db)
+            .iter()
+            .map(|field| normalizer.normalize_ty(lowerer.lower_field(field).ty))
+            .collect())
+    }
+
+    fn field_ref_name(&self, contract: ContractDef<'db>, index: usize) -> String {
+        let db = self.db();
+        let field = contract
+            .fields(db)
+            .get(index)
+            .map(|field| ident_text(db, field.name()))
+            .unwrap_or_default();
+        format!("{}.{field}.ref", self.def_name(contract.def_id_value(db)))
+    }
+
+    /// The generated function that returns a field's place: a `storage` at
+    /// the slot after the fields before it.
+    fn field_ref_body(
+        &self,
+        module: Module<'db>,
+        tys: &[Ty<'db>],
+        index: usize,
+    ) -> R<(KJson, KJson)> {
+        let db = self.db();
+        let word = Ty::word(db);
+        let offset_ty = tys[..index].iter().rev().fold(Ty::unit(db), |tail, head| {
+            Ty::named(
+                db,
+                TyCtor::Builtin(BuiltinTyCtor::Pair),
+                vec![*head, tail],
+            )
+        });
+        let (proxy, proxy_ty) = self.std_adt_ty("Proxy", vec![offset_ty])?;
+        let (storage, storage_ty) = self.std_adt_ty("storage", vec![tys[index]])?;
+        let size_ty = Ty::function(db, vec![proxy_ty], word);
+        let class = self.std_class("StorageSize")?;
+        let Some(env) = self.driver.try_module_trait_env(module) else {
+            return refuse("a module without a trait environment");
+        };
+        let evidence = self.solve(env, self.method_pred(class, "size", size_ty)?)?;
+        let closed = BodyEvidence {
+            w: self,
+            givens: &[],
+        };
+        let size = node(
+            "call",
+            vec![
+                (
+                    "callee",
+                    node(
+                        "method",
+                        vec![
+                            ("trait", s(self.def_name(class))),
+                            ("method", s("size")),
+                            ("evidence", closed.evidence(&evidence)?),
+                            ("own", a(vec![])),
+                            ("ty", self.ty(size_ty)?),
+                        ],
+                    ),
+                ),
+                ("args", a(vec![self.ctor_node(proxy, 0, self.ty(proxy_ty)?)])),
+                ("ty", self.ty(word)?),
+            ],
+        );
+        let place = node(
+            "call",
+            vec![
+                (
+                    "callee",
+                    self.ctor_node(
+                        storage,
+                        0,
+                        self.ty(Ty::function(db, vec![word], storage_ty))?,
+                    ),
+                ),
+                ("args", a(vec![size])),
+                ("ty", self.ty(storage_ty)?),
+            ],
+        );
+        Ok((
+            self.ty(storage_ty)?,
+            a(vec![node("return", vec![("value", place)])]),
+        ))
+    }
+
+    fn ctor_node(&self, adt: DefId<'db>, index: usize, ty: KJson) -> KJson {
+        let db = self.db();
+        let name = self
+            .driver
+            .adts
+            .get(&adt)
+            .and_then(|info| info.adt.ctors(db).get(index))
+            .map(|ctor| ident_text(db, &ctor.name))
+            .unwrap_or_default();
+        node(
+            "ctor",
+            vec![
+                ("adt", s(self.def_name(adt))),
+                ("index", n(index)),
+                ("name", s(name)),
+                ("ty", ty),
+            ],
+        )
+    }
+
+    fn contract(
+        &mut self,
+        module: Module<'db>,
+        contract: ContractDef<'db>,
+        sections: &mut Sections,
+    ) -> KJson {
+        let db = self.db();
+        let def = contract.def_id_value(db);
+        let name = self.def_name(def);
+        let mut members = vec![("name", s(&name))];
+        match self.field_tys(module, contract) {
+            Ok(tys) => {
+                let mut fields = Vec::new();
+                for (index, field) in contract.fields(db).iter().enumerate() {
+                    let field_name = ident_text(db, field.name());
+                    let ref_name = self.field_ref_name(contract, index);
+                    let mut function = vec![
+                        ("name", s(&ref_name)),
+                        (
+                            "origin",
+                            o(vec![(
+                                "generated",
+                                o(vec![
+                                    ("kind", s("fieldRef")),
+                                    ("from", s(format!("{name}.{field_name}"))),
+                                ]),
+                            )]),
+                        ),
+                        ("typeParams", a(vec![])),
+                        ("preds", a(vec![])),
+                        ("params", a(vec![])),
+                    ];
+                    match self.field_ref_body(module, &tys, index) {
+                        Ok((ret, body)) => {
+                            function.push(("ret", ret));
+                            function.push(("body", body));
+                            sections.written += 1;
+                        }
+                        Err(form) => {
+                            function.push(("refused", s(&form)));
+                            sections.refused.push((ref_name.clone(), form));
+                        }
+                    }
+                    sections.functions.push(o(function));
+                    let mut entry = vec![("name", s(field_name))];
+                    if let Ok(ty) = self.ty(tys[index]) {
+                        entry.push(("ty", ty));
+                    }
+                    entry.push(("ref", s(ref_name)));
+                    fields.push(o(entry));
+                }
+                members.push(("fields", a(fields)));
+            }
+            Err(form) => members.push(("refused", s(form))),
+        }
+        let surface = hir_ty::contract_dispatch_surface_for_module(db, module, contract);
+        let mut made = self
+            .generated
+            .iter()
+            .filter(|(made, (_, of))| *of == def && made.kind(db) == DefKind::Function)
+            .filter_map(|(made, (kind, _))| {
+                let member = match kind {
+                    GeneratedOriginKind::ContractConstructorInit => "constructor",
+                    GeneratedOriginKind::ContractDeploymentMain => "deploy",
+                    GeneratedOriginKind::ContractDispatchMain => "runtime",
+                    _ => return None,
+                };
+                Some((member, s(self.def_name(*made))))
+            })
+            .collect::<Vec<_>>();
+        made.sort_by_key(|(member, _)| *member);
+        members.extend(made);
+        members.push((
+            "methods",
+            a(surface
+                .methods
+                .iter()
+                .map(|method| {
+                    o(vec![
+                        ("name", s(&method.name)),
+                        ("function", s(self.def_name(method.def))),
+                        ("selector", s(method.selector.to_hex())),
+                        ("signature", s(&method.signature)),
+                        ("payable", KJson::Bool(method.payable)),
+                    ])
+                })
+                .collect()),
+        ));
+        o(members)
+    }
+
+    fn instance(&mut self, instance: InstanceDef<'db>) -> KJson {
+        let db = self.db();
+        let def = instance.def_id_value(db);
+        let type_vars = type_var_bindings(def, instance.type_var_elems(db));
+        let name = self.def_name(def);
+        let mut members = vec![
+            ("name", s(&name)),
+            ("typeParams", self.type_var_names(&type_vars)),
+        ];
+        let parts = match self.driver.instances.get(&def) {
+            Some(info) => self
+                .preds(&info.preds)
+                .and_then(|preds| Ok((preds, self.pred(info.head)?))),
+            None => refuse("an impl whose head cannot be lowered"),
+        };
+        match parts {
+            Ok((preds, head)) => {
+                members.push(("preds", preds));
+                members.push(("head", head));
+            }
+            Err(form) => members.push(("refused", s(form))),
+        }
+        members.push(("default", KJson::Bool(instance.default_kw(db).is_some())));
+        members.push((
+            "methods",
+            a(instance
+                .methods(db)
+                .iter()
+                .map(|method| {
+                    o(vec![
+                        ("method", s(ident_text(db, &method.sig(db).name))),
+                        ("function", s(self.def_name(method.def_id_value(db)))),
+                    ])
+                })
+                .collect()),
+        ));
+        members.push(("origin", self.origin(def)));
+        o(members)
+    }
+
+    fn function(&mut self, def: DefId<'db>, sections: &mut Sections) -> KJson {
+        let name = self.def_name(def);
+        let mut members = vec![("name", s(&name)), ("origin", self.origin(def))];
+        let Some(info) = self.driver.functions.get(&def).cloned() else {
+            members.push(("refused", s("a function that is not indexed")));
+            sections.refused.push((name, "a function that is not indexed".to_owned()));
+            return o(members);
+        };
+        let (parts, outcome) = self.function_parts(&info);
+        members.extend(parts);
+        match outcome {
+            Ok(Some(body)) => {
+                members.push(("body", body));
+                sections.written += 1;
+            }
+            Ok(None) => {}
+            Err(form) => {
+                members.push(("refused", s(&form)));
+                sections.refused.push((name, form));
+            }
+        }
+        o(members)
+    }
+
+    /// A function's signature, and its body or the form refused in it.
+    fn function_parts(
+        &mut self,
+        info: &FunctionInfo<'db>,
+    ) -> (Vec<(&'static str, KJson)>, R<Option<KJson>>) {
+        let db = self.db();
+        let mut parts = vec![("typeParams", self.type_var_names(&info.type_vars))];
+        let Some(lowered) = self.driver.try_lower_normalized_function(info) else {
+            return (parts, refuse("a signature that cannot be lowered"));
+        };
+        // The assumptions in scope: the impl's, then the function's own.
+        let mut givens = match &info.kind {
+            FunctionInfoKind::InstanceMethod { instance, .. } => self
+                .driver
+                .instances
+                .get(instance)
+                .map(|instance| instance.preds.clone())
+                .unwrap_or_default(),
+            FunctionInfoKind::Source | FunctionInfoKind::Contract => Vec::new(),
+        };
+        givens.extend(lowered.scheme.body(db).preds(db).iter().copied());
+
+        let sig = info.function.sig(db);
+        let names = param_names(db, sig.params.atom());
+        let header = (|| {
+            let params = names
+                .iter()
+                .zip(sig.params.atom())
+                .zip(&lowered.params)
+                .map(|((name, param), ty)| {
+                    Ok(o(vec![
+                        ("name", s(name)),
+                        ("ty", self.ty(*ty)?),
+                        (
+                            "comptime",
+                            KJson::Bool(param_comptime(param) || ty_is_comptime(db, *ty)),
+                        ),
+                    ]))
+                })
+                .collect::<R<Vec<_>>>()?;
+            Ok((self.preds(&givens)?, a(params), self.ty(lowered.ret)?))
+        })();
+        match header {
+            Ok((preds, params, ret)) => {
+                parts.push(("preds", preds));
+                parts.push(("params", params));
+                parts.push(("ret", ret));
+            }
+            Err(form) => return (parts, Err(form)),
+        }
+
+        let Some(body) = info.body else {
+            return (parts, Ok(None));
+        };
+        let outcome = self.body(info, body, &lowered, givens).map(Some);
+        (parts, outcome)
+    }
+
+    fn body(
+        &mut self,
+        info: &FunctionInfo<'db>,
+        body: FuncBody<'db>,
+        lowered: &LoweredFunction<'db>,
+        givens: Vec<Pred<'db>>,
+    ) -> R<KJson> {
+        let db = self.db();
+        let Some(body_map) = self.driver.body_resolution_for(body).cloned() else {
+            return refuse("a body without name resolution");
+        };
+        let pre = hir_ty::pre_typeck_desugar_body_tree(db, body);
+        let Some(result) =
+            self.driver
+                .try_infer_result(info, body, &body_map, lowered, pre.clone())
+        else {
+            return refuse("a body without an inference result");
+        };
+        let index = BodyIndex::new(db, &result, &body_map);
+        let Some(module_env) = self.driver.try_module_trait_env(info.module) else {
+            return refuse("a module without a trait environment");
+        };
+        let env = trait_env_with_givens(db, module_env, self.driver.function_givens(info, lowered));
+        let assembly = body_map
+            .assembly
+            .iter()
+            .map(|entry| (entry.span, entry.resolution.clone()))
+            .collect();
+        let mut writer = BodyWriter {
+            w: self,
+            info,
+            root: body,
+            result: &result,
+            index,
+            pre: &pre,
+            givens,
+            env,
+            assembly,
+            locals: FxHashMap::default(),
+            places: Vec::new(),
+        };
+        let stmts = writer.stmts(body, body.top_level_stmts(db))?;
+        Ok(a(stmts))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum LocalKey<'db> {
+    Let(FuncBody<'db>, Id<Stmt<'db>>),
+    Pat(FuncBody<'db>, Id<Pat<'db>>),
+    /// A lambda's parameter.
+    Param(FuncBody<'db>, u32),
+    /// The place an assignment to an index writes to, kept for the statement.
+    Place(FuncBody<'db>, Id<Expr<'db>>),
+}
+
+struct BodyWriter<'a, 'db> {
+    w: &'a Writer<'db>,
+    info: &'a FunctionInfo<'db>,
+    root: FuncBody<'db>,
+    result: &'a InferenceResult<'db>,
+    index: BodyIndex<'db>,
+    pre: &'a [BodyPreTypeckDesugarPlan<'db>],
+    /// The assumptions in scope, in the document's order.
+    givens: Vec<Pred<'db>>,
+    /// The trait environment the body was inferred in.
+    env: hir_ty::TraitEnvId<'db>,
+    assembly: FxHashMap<Span<'db>, hir_nameres::Resolution<'db>>,
+    locals: FxHashMap<LocalKey<'db>, usize>,
+    /// The places kept by the assignments being written: the target's span,
+    /// the place's type and the local that holds it.
+    places: Vec<(Span<'db>, Ty<'db>, KJson)>,
+}
+
+fn node(kind: &str, members: Vec<(&str, KJson)>) -> KJson {
+    let mut all = vec![("k", s(kind))];
+    all.extend(members);
+    o(all)
+}
+
+fn bin_op_text(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Mod => "%",
+        BinOp::Shl => "<<",
+        BinOp::Shr => ">>",
+        BinOp::BitAnd => "&",
+        BinOp::BitXor => "^",
+        BinOp::BitOr => "|",
+        BinOp::Eq => "==",
+        BinOp::NotEq => "!=",
+        BinOp::Lt => "<",
+        BinOp::Gt => ">",
+        BinOp::LtEq => "<=",
+        BinOp::GtEq => ">=",
+        BinOp::And => "&&",
+        BinOp::Or => "||",
+        BinOp::UncheckedAdd => "unchecked +",
+        BinOp::UncheckedSub => "unchecked -",
+        BinOp::UncheckedMul => "unchecked *",
+        BinOp::UncheckedDiv => "unchecked /",
+        BinOp::UncheckedMod => "unchecked %",
+        BinOp::Error => "<error>",
+    }
+}
+
+fn builtin_ctor(ctor: hir_nameres::BuiltinCtor) -> &'static str {
+    match ctor {
+        hir_nameres::BuiltinCtor::True => "true",
+        hir_nameres::BuiltinCtor::False => "false",
+        hir_nameres::BuiltinCtor::Unit => "unit",
+        hir_nameres::BuiltinCtor::Pair => "pair",
+        hir_nameres::BuiltinCtor::Inl => "inl",
+        hir_nameres::BuiltinCtor::Inr => "inr",
+    }
+}
+
+/// A literal's value in decimal digits.
+fn decimal(text: &str) -> R<String> {
+    let digits = text.replace('_', "");
+    let (radix, digits) = match digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        Some(hex) => (16u64, hex.to_owned()),
+        None => (10u64, digits),
+    };
+    if digits.is_empty() {
+        return refuse("a literal without digits");
+    }
+    // Little-endian limbs in base 10^9.
+    let mut limbs = vec![0u64];
+    for digit in digits.chars() {
+        let Some(digit) = digit.to_digit(radix as u32) else {
+            return refuse("a literal that is not a number");
+        };
+        let mut carry = u64::from(digit);
+        for limb in &mut limbs {
+            let value = *limb * radix + carry;
+            *limb = value % 1_000_000_000;
+            carry = value / 1_000_000_000;
+        }
+        if carry > 0 {
+            limbs.push(carry);
+        }
+    }
+    let mut out = limbs.pop().unwrap_or(0).to_string();
+    for limb in limbs.iter().rev() {
+        out.push_str(&format!("{limb:09}"));
+    }
+    Ok(out)
+}
+
+/// Writes evidence against the assumptions in scope.
+struct BodyEvidence<'a, 'db> {
+    w: &'a Writer<'db>,
+    givens: &'a [Pred<'db>],
+}
+
+impl<'a, 'db> BodyEvidence<'a, 'db> {
+    fn db(&self) -> &'db dyn Db {
+        self.w.db()
+    }
+
+    fn given_index(&self, pred: Pred<'db>) -> Option<usize> {
+        let db = self.db();
+        self.givens
+            .iter()
+            .position(|given| *given == pred)
+            .or_else(|| {
+                self.givens
+                    .iter()
+                    .position(|given| preds_equal_up_to_comptime(db, *given, pred))
+            })
+    }
+
+    fn evidence(&self, evidence: &LogicalEvidence<'db>) -> R<KJson> {
+        let db = self.db();
+        match evidence {
+            LogicalEvidence::Instance {
+                instance,
+                args,
+                sub_evidence,
+            } => Ok(o(vec![
+                ("impl", s(self.w.def_name(*instance))),
+                ("tyArgs", self.w.tys(args)?),
+                ("sub", self.evidences(sub_evidence)?),
+            ])),
+            LogicalEvidence::Builtin { pred } => {
+                if let Some(index) = self.given_index(*pred) {
+                    return Ok(o(vec![("given", n(index))]));
+                }
+                match pred.kind(db) {
+                    PredKind::InClass {
+                        class: ClassId::Builtin(_),
+                        ..
+                    } => Ok(o(vec![("builtin", self.w.pred(*pred)?)])),
+                    _ => refuse("evidence that is an assumption from the impl's head"),
+                }
+            }
+            LogicalEvidence::Superclass { class, pred, child } => Ok(o(vec![(
+                "super",
+                o(vec![
+                    ("of", self.evidence(child)?),
+                    ("index", n(self.w.super_index(*class, *pred)?)),
+                ]),
+            )])),
+            LogicalEvidence::Derived {
+                kind,
+                pred,
+                sub_evidence,
+            } => Ok(o(vec![
+                ("derived", s(derived_kind(kind))),
+                ("pred", self.w.pred(*pred)?),
+                ("sub", self.evidences(sub_evidence)?),
+            ])),
+        }
+    }
+
+    fn evidences(&self, evidence: &[LogicalEvidence<'db>]) -> R<KJson> {
+        Ok(a(evidence
+            .iter()
+            .map(|evidence| self.evidence(evidence))
+            .collect::<R<Vec<_>>>()?))
+    }
+
+}
+
+impl<'a, 'db> BodyWriter<'a, 'db> {
+    fn db(&self) -> &'db dyn Db {
+        self.w.db()
+    }
+
+    fn local(&mut self, key: LocalKey<'db>) -> usize {
+        let next = self.locals.len();
+        *self.locals.entry(key).or_insert(next)
+    }
+
+    fn view(&self) -> BodyDesugarView<'_, 'db> {
+        BodyDesugarView::new(self.pre)
+    }
+
+    fn resolution(
+        &self,
+        body: FuncBody<'db>,
+        expr: Id<Expr<'db>>,
+    ) -> Option<hir_nameres::Resolution<'db>> {
+        self.index.expr_resolutions.get(&(body, expr)).cloned()
+    }
+
+    fn sem_ty(&self, body: FuncBody<'db>, expr: Id<Expr<'db>>) -> R<Ty<'db>> {
+        match self.index.expr_tys.get(&(body, expr)) {
+            Some(ty) => Ok(*ty),
+            None => refuse("an expression without a type"),
+        }
+    }
+
+    fn evidence(&self, evidence: &LogicalEvidence<'db>) -> R<KJson> {
+        BodyEvidence {
+            w: self.w,
+            givens: &self.givens,
+        }
+        .evidence(evidence)
+    }
+
+    /// A literal's evidence, when it is not the builtin trait's at a builtin
+    /// type: there the literal is the value.
+    fn literal_via(&self, evidence: Option<&LogicalEvidence<'db>>) -> R<Option<KJson>> {
+        let db = self.db();
+        match evidence {
+            None => Ok(None),
+            Some(LogicalEvidence::Builtin { pred })
+                if matches!(
+                    pred.kind(db),
+                    PredKind::InClass {
+                        class: ClassId::Builtin(_),
+                        main,
+                        ..
+                    } if matches!(
+                        strip_comptime_ty(db, *main).kind(db),
+                        TyKind::Named {
+                            ctor: TyCtor::Builtin(_),
+                            ..
+                        }
+                    )
+                ) =>
+            {
+                Ok(None)
+            }
+            Some(evidence) => Ok(Some(self.evidence(evidence)?)),
+        }
+    }
+
+    /// The evidence solved for a call, in the order of the callee's
+    /// assumptions.
+    fn call_site(
+        &self,
+        body: FuncBody<'db>,
+        call: Id<Expr<'db>>,
+        callee: Id<Expr<'db>>,
+    ) -> Vec<(Pred<'db>, LogicalEvidence<'db>)> {
+        let mut found = self
+            .index
+            .call_evidence
+            .get(&(body, call, callee))
+            .map(|found| found.iter().collect::<Vec<_>>())
+            .unwrap_or_default();
+        found.sort_by_key(|evidence| evidence.obligation);
+        found.dedup_by_key(|evidence| evidence.obligation);
+        found
+            .into_iter()
+            .filter_map(|evidence| {
+                Some((
+                    self.result.obligations.get(evidence.obligation)?.pred,
+                    evidence.evidence.clone(),
+                ))
+            })
+            .collect()
+    }
+
+    /// A function as a callee or a value, with the evidence `found` for it.
+    fn function_ref(
+        &self,
+        def: DefId<'db>,
+        found: &[(Pred<'db>, LogicalEvidence<'db>)],
+        ty: KJson,
+    ) -> R<KJson> {
+        let db = self.db();
+        let wanted = module_id_for_source_file(db, def.file(db))
+            .and_then(|module| hir_ty::function_scheme(db, module, def))
+            .map(|scheme| {
+                scheme
+                    .body(db)
+                    .preds(db)
+                    .iter()
+                    .filter(|pred| matches!(pred.kind(db), PredKind::InClass { .. }))
+                    .count()
+            });
+        if wanted.is_some_and(|wanted| wanted != found.len()) {
+            return refuse("a use of a function without evidence for each of its assumptions");
+        }
+        let evidence = found
+            .iter()
+            .map(|(_, evidence)| self.evidence(evidence))
+            .collect::<R<Vec<_>>>()?;
+        Ok(node(
+            "fn",
+            vec![
+                ("name", s(self.w.def_name(def))),
+                ("evidence", a(evidence)),
+                ("ty", ty),
+            ],
+        ))
+    }
+
+    /// A trait's method as a callee or a value: the first evidence found is
+    /// the trait's, the rest are for the method's own assumptions.
+    fn method_ref(
+        &self,
+        class: Option<DefId<'db>>,
+        method: &str,
+        found: &[(Pred<'db>, LogicalEvidence<'db>)],
+        ty: KJson,
+    ) -> R<KJson> {
+        let db = self.db();
+        let Some(((pred, dictionary), own)) = found.split_first() else {
+            return refuse("a use of a method without evidence");
+        };
+        let PredKind::InClass {
+            class: ClassId::User(found_class),
+            ..
+        } = pred.kind(db)
+        else {
+            return refuse("a use of a method whose evidence is not a trait's");
+        };
+        if class.is_some_and(|class| class != *found_class) {
+            return refuse("a use of a method whose first evidence is another trait's");
+        }
+        let own = own
+            .iter()
+            .map(|(_, evidence)| self.evidence(evidence))
+            .collect::<R<Vec<_>>>()?;
+        Ok(node(
+            "method",
+            vec![
+                ("trait", s(self.w.def_name(*found_class))),
+                ("method", s(method)),
+                ("evidence", self.evidence(dictionary)?),
+                ("own", a(own)),
+                ("ty", ty),
+            ],
+        ))
+    }
+
+    fn fn_ty(&self, params: Vec<Ty<'db>>, ret: Ty<'db>) -> R<KJson> {
+        self.w.ty(Ty::function(self.db(), params, ret))
+    }
+
+    fn lookup_operator_function(&self, name: &str) -> Option<hir_nameres::Resolution<'db>> {
+        let db = self.db();
+        let file = self.info.module.def_id_value(db).file(db);
+        if let Some(module_id) = module_id_for_source_file(db, file) {
+            let env = nameres::module_env(db, module_id);
+            let local = env
+                .item_scope
+                .as_ref()
+                .and_then(|scope| scope.term_resolution(name));
+            return local.or_else(|| env.terms.get(name).cloned());
+        }
+        hir_nameres::item_scope(db, self.info.module).term_resolution(name)
+    }
+
+    /// A call of the function an operator stands for.
+    fn operator_function(
+        &self,
+        name: &str,
+        body: FuncBody<'db>,
+        expr: Id<Expr<'db>>,
+        callee_ty: KJson,
+    ) -> R<KJson> {
+        match self.lookup_operator_function(name) {
+            Some(hir_nameres::Resolution::Def {
+                def,
+                kind: hir_nameres::DefResolutionKind::Function,
+            }) => self.function_ref(def, &self.call_site(body, expr, expr), callee_ty),
+            Some(hir_nameres::Resolution::Builtin(kind)) => Ok(node(
+                "builtin",
+                vec![("name", s(builtin_name(kind))), ("ty", callee_ty)],
+            )),
+            _ => refuse(format!("the operator function {name}, not found")),
+        }
+    }
+
+    fn local_ref(&mut self, key: LocalKey<'db>, name: &str, ty: KJson) -> KJson {
+        node(
+            "local",
+            vec![("local", n(self.local(key))), ("name", s(name)), ("ty", ty)],
+        )
+    }
+
+    /// The node a name stands for, when it is a local or a parameter.
+    fn binding(
+        &mut self,
+        resolution: &hir_nameres::Resolution<'db>,
+        name: &str,
+        ty: KJson,
+    ) -> Option<KJson> {
+        match resolution {
+            hir_nameres::Resolution::Local(hir_nameres::LocalBinding::Let { body, stmt }) => {
+                Some(self.local_ref(LocalKey::Let(*body, *stmt), name, ty))
+            }
+            hir_nameres::Resolution::Local(hir_nameres::LocalBinding::Pattern { body, pat }) => {
+                Some(self.local_ref(LocalKey::Pat(*body, *pat), name, ty))
+            }
+            hir_nameres::Resolution::Param(param) if param.body == self.root => Some(node(
+                "param",
+                vec![
+                    ("index", n(param.index.as_u32() as usize)),
+                    ("name", s(name)),
+                    ("ty", ty),
+                ],
+            )),
+            hir_nameres::Resolution::Param(param) => {
+                Some(self.local_ref(LocalKey::Param(param.body, param.index.as_u32()), name, ty))
+            }
+            _ => None,
+        }
+    }
+
+    fn ctor_ref(&self, adt: DefId<'db>, index: hir_nameres::CtorIndex, ty: KJson) -> KJson {
+        let db = self.db();
+        let name = self
+            .w
+            .driver
+            .adts
+            .get(&adt)
+            .and_then(|info| info.adt.ctors(db).get(index.as_usize()))
+            .map(|ctor| ident_text(db, &ctor.name))
+            .unwrap_or_default();
+        node(
+            "ctor",
+            vec![
+                ("adt", s(self.w.def_name(adt))),
+                ("index", n(index.as_usize())),
+                ("name", s(name)),
+                ("ty", ty),
+            ],
+        )
+    }
+
+    fn ctor_arity(&self, adt: DefId<'db>, index: hir_nameres::CtorIndex) -> Option<usize> {
+        let db = self.db();
+        self.w
+            .driver
+            .adts
+            .get(&adt)
+            .and_then(|info| info.adt.ctors(db).get(index.as_usize()))
+            .map(|ctor| ctor.field_count)
+    }
+
+    /// A name used as a value.
+    fn value(
+        &mut self,
+        body: FuncBody<'db>,
+        id: Id<Expr<'db>>,
+        resolution: Option<hir_nameres::Resolution<'db>>,
+        name: &str,
+        sem_ty: Ty<'db>,
+    ) -> R<KJson> {
+        let db = self.db();
+        let ty = self.w.ty(sem_ty)?;
+        let Some(resolution) = resolution else {
+            return refuse("a name that is not resolved");
+        };
+        if let Some(binding) = self.binding(&resolution, name, ty.clone()) {
+            return Ok(binding);
+        }
+        match resolution {
+            hir_nameres::Resolution::Ctor { ty: adt, index } => Ok(self.ctor_ref(adt, index, ty)),
+            hir_nameres::Resolution::Builtin(hir_nameres::BuiltinKind::Constructor(ctor)) => {
+                Ok(node("builtinCtor", vec![("name", s(builtin_ctor(ctor))), ("ty", ty)]))
+            }
+            hir_nameres::Resolution::Builtin(
+                kind @ (hir_nameres::BuiltinKind::Function(_)
+                | hir_nameres::BuiltinKind::ClassMethod(_)),
+            ) => Ok(node(
+                "builtin",
+                vec![("name", s(builtin_name(kind))), ("ty", ty)],
+            )),
+            hir_nameres::Resolution::Def {
+                def,
+                kind: hir_nameres::DefResolutionKind::Function,
+            } => {
+                let found = self
+                    .index
+                    .function_value_evidence
+                    .get(&(body, id, def))
+                    .cloned()
+                    .unwrap_or_default();
+                self.function_ref(def, &found, ty)
+            }
+            hir_nameres::Resolution::ClassMethod { class, name } => {
+                let found = self
+                    .index
+                    .class_method_value_bindings
+                    .get(&(body, id))
+                    .cloned()
+                    .unwrap_or_default();
+                self.method_ref(Some(class), &name, &found, ty)
+            }
+            hir_nameres::Resolution::Field(field) => {
+                let (place, place_ty, field_name) = self.field_ref(field)?;
+                // A storage array's field is its handle: it is not loaded.
+                let means = if ty_is_storage_array(db, place_ty) && place_ty == sem_ty {
+                    place
+                } else {
+                    let load_ty = Ty::function(db, vec![place_ty], sem_ty);
+                    let callee =
+                        self.field_method("CanStore", "load", load_ty)?;
+                    node(
+                        "call",
+                        vec![
+                            ("callee", callee),
+                            ("args", a(vec![place])),
+                            ("ty", ty.clone()),
+                        ],
+                    )
+                };
+                Ok(node(
+                    "sugar",
+                    vec![
+                        ("form", o(vec![("fieldRead", s(field_name))])),
+                        ("means", means),
+                        ("ty", ty),
+                    ],
+                ))
+            }
+            hir_nameres::Resolution::Local(hir_nameres::LocalBinding::TypeVar(_)) => {
+                refuse("a type variable as a value")
+            }
+            hir_nameres::Resolution::Def { .. } => refuse("a definition as a value"),
+            hir_nameres::Resolution::Module(_) => refuse("a module as a value"),
+            hir_nameres::Resolution::DotCtorDeferred => refuse("a constructor not chosen"),
+            hir_nameres::Resolution::Builtin(_) => refuse("a builtin type or trait as a value"),
+            hir_nameres::Resolution::Err => refuse("a name that is not resolved"),
+            hir_nameres::Resolution::Local(_) | hir_nameres::Resolution::Param(_) => {
+                refuse("a local that is not bound")
+            }
+        }
+    }
+
+    /// A call of the generated function that returns a field's place, with
+    /// the place's type and the field's name.
+    fn field_ref(&self, field: hir_nameres::FieldId<'db>) -> R<(KJson, Ty<'db>, String)> {
+        let db = self.db();
+        let (module, contract) = self.w.contract_of(field.contract)?;
+        let tys = self.w.field_tys(module, contract)?;
+        let index = field.index.as_usize();
+        let Some(field_ty) = tys.get(index) else {
+            return refuse("a field that its contract does not have");
+        };
+        let (_, place_ty) = self.w.std_adt_ty("storage", vec![*field_ty])?;
+        let name = ident_text(db, contract.fields(db)[index].name());
+        let place = node(
+            "call",
+            vec![
+                (
+                    "callee",
+                    node(
+                        "fn",
+                        vec![
+                            ("name", s(self.w.field_ref_name(contract, index))),
+                            ("evidence", a(vec![])),
+                            ("ty", self.fn_ty(vec![], place_ty)?),
+                        ],
+                    ),
+                ),
+                ("args", a(vec![])),
+                ("ty", self.w.ty(place_ty)?),
+            ],
+        );
+        Ok((place, place_ty, name))
+    }
+
+    /// The method of std's trait `class` that a read or a write of a field
+    /// stands for, with the evidence solved where it is written.
+    fn field_method(&self, class: &str, method: &str, callee_ty: Ty<'db>) -> R<KJson> {
+        let class = self.w.std_class(class)?;
+        let pred = self.w.method_pred(class, method, callee_ty)?;
+        let evidence = self.w.solve(self.env, pred)?;
+        Ok(node(
+            "method",
+            vec![
+                ("trait", s(self.w.def_name(class))),
+                ("method", s(method)),
+                ("evidence", self.evidence(&evidence)?),
+                ("own", a(vec![])),
+                ("ty", self.w.ty(callee_ty)?),
+            ],
+        ))
+    }
+
+    /// Whether `expr` is a place in storage that an index is taken of, as the
+    /// specializer decides it.
+    fn is_storage_index_expr(&self, body: FuncBody<'db>, expr: Id<Expr<'db>>) -> bool {
+        let db = self.db();
+        if self
+            .index
+            .expr_tys
+            .get(&(body, expr))
+            .is_some_and(|ty| ty_is_storage_collection(db, *ty))
+        {
+            return true;
+        }
+        if matches!(
+            self.resolution(body, expr),
+            Some(hir_nameres::Resolution::Field(_))
+        ) {
+            return true;
+        }
+        match &body.exprs(db).get(expr).kind {
+            ExprKind::Index { base, .. } => self.is_storage_index_expr(body, *base),
+            ExprKind::TypeAnnot { expr, .. } => self.is_storage_index_expr(body, *expr),
+            _ => false,
+        }
+    }
+
+    /// The place of a collection in storage: a contract's field, an element
+    /// that is itself a collection, or a value that holds such a place.
+    fn collection_place(&mut self, body: FuncBody<'db>, expr: Id<Expr<'db>>) -> R<(KJson, Ty<'db>)> {
+        let db = self.db();
+        if let Some(hir_nameres::Resolution::Field(field)) = self.resolution(body, expr) {
+            let (place, place_ty, _) = self.field_ref(field)?;
+            return Ok((place, place_ty));
+        }
+        match &body.exprs(db).get(expr).kind {
+            ExprKind::Index { base, .. } if self.is_storage_index_expr(body, *base) => {
+                self.storage_index_place(body, expr)
+            }
+            ExprKind::TypeAnnot { expr: inner, .. } => self.collection_place(body, *inner),
+            _ => Ok((self.expr(body, expr)?, self.sem_ty(body, expr)?)),
+        }
+    }
+
+    /// The place `base[index]` stands for when `base` is a collection in
+    /// storage: std's `lidx(base, index)`, the `LValueIdxAccess` of the
+    /// collection. For a mapping the compiled code computes the same slot
+    /// with its own helper.
+    fn storage_index_place(&mut self, body: FuncBody<'db>, expr: Id<Expr<'db>>) -> R<(KJson, Ty<'db>)> {
+        let db = self.db();
+        let target = body.exprs(db).get(expr);
+        let ExprKind::Index { base, index } = &target.kind else {
+            return refuse("an index");
+        };
+        // The read a compound assignment makes of its own target.
+        if let Some((_, ty, place)) = self
+            .places
+            .iter()
+            .rev()
+            .find(|(span, _, _)| *span == target.span)
+        {
+            return Ok((place.clone(), *ty));
+        }
+        let (collection, collection_ty) = self.collection_place(body, *base)?;
+        let Some(place_ty) = storage_collection_element_ref_ty(db, collection_ty) else {
+            return refuse("an index of a place in storage that is not a collection");
+        };
+        let index_ty = self.sem_ty(body, *index)?;
+        let index = self.expr(body, *index)?;
+        let callee_ty = Ty::function(db, vec![collection_ty, index_ty], place_ty);
+        let (lidx, preds) = self.w.std_function_preds("lidx", callee_ty)?;
+        let evidence = preds
+            .into_iter()
+            .map(|pred| self.evidence(&self.w.solve(self.env, pred)?))
+            .collect::<R<Vec<_>>>()?;
+        let place = node(
+            "call",
+            vec![
+                (
+                    "callee",
+                    node(
+                        "fn",
+                        vec![
+                            ("name", s(self.w.def_name(lidx))),
+                            ("evidence", a(evidence)),
+                            ("ty", self.w.ty(callee_ty)?),
+                        ],
+                    ),
+                ),
+                ("args", a(vec![collection, index])),
+                ("ty", self.w.ty(place_ty)?),
+            ],
+        );
+        Ok((place, place_ty))
+    }
+
+    /// `base[index] = value` at a collection in storage: the place is taken
+    /// once and kept, then `CanStore.store` writes to it. The parser writes
+    /// `base[index] op= value` as `base[index] = base[index] op value`, and
+    /// that read is of the kept place.
+    fn storage_index_store(
+        &mut self,
+        body: FuncBody<'db>,
+        lhs: Id<Expr<'db>>,
+        rhs: Id<Expr<'db>>,
+    ) -> R<KJson> {
+        let db = self.db();
+        let (place, place_ty) = self.storage_index_place(body, lhs)?;
+        let kept = self.local(LocalKey::Place(body, lhs));
+        let kept_ty = self.w.ty(place_ty)?;
+        let kept_ref = node(
+            "local",
+            vec![
+                ("local", n(kept)),
+                ("name", s("$place")),
+                ("ty", kept_ty.clone()),
+            ],
+        );
+        self.places
+            .push((body.exprs(db).get(lhs).span, place_ty, kept_ref.clone()));
+        let value = self.expr(body, rhs);
+        self.places.pop();
+        let value = value?;
+        let unit = Ty::unit(db);
+        let store_ty = Ty::function(db, vec![place_ty, self.sem_ty(body, rhs)?], unit);
+        let callee = self.field_method("CanStore", "store", store_ty)?;
+        let store = node(
+            "call",
+            vec![
+                ("callee", callee),
+                ("args", a(vec![kept_ref, value])),
+                ("ty", self.w.ty(unit)?),
+            ],
+        );
+        let kept = node(
+            "let",
+            vec![
+                ("local", n(kept)),
+                ("name", s("$place")),
+                ("ty", kept_ty),
+                ("init", place),
+                ("comptime", KJson::Bool(false)),
+            ],
+        );
+        let block = node(
+            "block",
+            vec![("body", a(vec![kept, node("expr", vec![("e", store)])]))],
+        );
+        Ok(node(
+            "sugar",
+            vec![
+                ("form", o(vec![("index", s("write"))])),
+                ("means", a(vec![block])),
+            ],
+        ))
+    }
+
+    /// The implicit first argument of a call written `receiver.method(…)`.
+    fn ufcs_receiver(
+        &self,
+        body: FuncBody<'db>,
+        callee: Id<Expr<'db>>,
+        resolution: Option<&hir_nameres::Resolution<'db>>,
+    ) -> Option<Id<Expr<'db>>> {
+        let db = self.db();
+        if !matches!(
+            resolution,
+            Some(hir_nameres::Resolution::ClassMethod { .. })
+        ) {
+            return None;
+        }
+        let ExprKind::Field { base, .. } = &body.exprs(db).get(callee).kind else {
+            return None;
+        };
+        if !matches!(&body.exprs(db).get(*base).kind, ExprKind::Ident(_)) {
+            return Some(*base);
+        }
+        matches!(
+            self.resolution(body, *base),
+            Some(hir_nameres::Resolution::Field(_))
+                | Some(hir_nameres::Resolution::Param(_))
+                | Some(hir_nameres::Resolution::Local(
+                    hir_nameres::LocalBinding::Let { .. }
+                        | hir_nameres::LocalBinding::Pattern { .. }
+                ))
+        )
+        .then_some(*base)
+    }
+
+    fn call(
+        &mut self,
+        body: FuncBody<'db>,
+        id: Id<Expr<'db>>,
+        callee: Id<Expr<'db>>,
+        args: &[Id<Expr<'db>>],
+        ty: KJson,
+    ) -> R<KJson> {
+        let db = self.db();
+        if self.index.string_coercion_evidence.contains_key(&(body, id)) {
+            return refuse("a string made by a call and then converted");
+        }
+        let resolution = self.resolution(body, callee);
+        let arg_ids = self
+            .ufcs_receiver(body, callee, resolution.as_ref())
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect::<Vec<_>>();
+        let args = arg_ids
+            .iter()
+            .map(|arg| self.expr(body, *arg))
+            .collect::<R<Vec<_>>>()?;
+        let callee_ty = match self.index.expr_tys.get(&(body, callee)) {
+            Some(ty) if matches!(ty.kind(db), TyKind::Function { .. }) => self.w.ty(*ty)?,
+            _ => {
+                let params = arg_ids
+                    .iter()
+                    .map(|arg| self.sem_ty(body, *arg))
+                    .collect::<R<Vec<_>>>()?;
+                self.fn_ty(params, self.sem_ty(body, id)?)?
+            }
+        };
+        let found = self.call_site(body, id, callee);
+        let mut invoke = None;
+        let callee_node = match resolution {
+            Some(hir_nameres::Resolution::Def {
+                def,
+                kind: hir_nameres::DefResolutionKind::Function,
+            }) => self.function_ref(def, &found, callee_ty)?,
+            Some(hir_nameres::Resolution::Def {
+                def,
+                kind: hir_nameres::DefResolutionKind::Adt,
+            }) => self.ctor_ref(def, hir_nameres::CtorIndex::from_usize(0), callee_ty),
+            Some(hir_nameres::Resolution::Ctor { ty: adt, index }) => {
+                self.ctor_ref(adt, index, callee_ty)
+            }
+            Some(hir_nameres::Resolution::ClassMethod { class, name }) => {
+                self.method_ref(Some(class), &name, &found, callee_ty)?
+            }
+            Some(hir_nameres::Resolution::Builtin(kind)) => match kind {
+                hir_nameres::BuiltinKind::Constructor(ctor) => node(
+                    "builtinCtor",
+                    vec![("name", s(builtin_ctor(ctor))), ("ty", callee_ty)],
+                ),
+                hir_nameres::BuiltinKind::Function(_) => node(
+                    "builtin",
+                    vec![("name", s(builtin_name(kind))), ("ty", callee_ty)],
+                ),
+                hir_nameres::BuiltinKind::ClassMethod(_) => {
+                    let mut members = vec![("name", s(builtin_name(kind)))];
+                    if let Some((_, evidence)) = found.first() {
+                        members.push(("evidence", self.evidence(evidence)?));
+                    }
+                    members.push(("ty", callee_ty));
+                    node("builtin", members)
+                }
+                hir_nameres::BuiltinKind::Type(_) | hir_nameres::BuiltinKind::Class(_) => {
+                    return refuse("a call of a builtin type or trait");
+                }
+            },
+            Some(hir_nameres::Resolution::Field(_)) => {
+                return refuse("a call of a contract's field");
+            }
+            Some(
+                hir_nameres::Resolution::Local(
+                    hir_nameres::LocalBinding::Let { .. }
+                    | hir_nameres::LocalBinding::Pattern { .. },
+                )
+                | hir_nameres::Resolution::Param(_),
+            ) => {
+                if let Some((_, evidence)) = found.first() {
+                    invoke = Some(self.evidence(evidence)?);
+                }
+                // A name in callee position has no type of its own on record.
+                let named = match (&body.exprs(db).get(callee).kind, resolution.as_ref()) {
+                    (ExprKind::Ident(name), Some(resolution)) => {
+                        self.binding(resolution, &ident_text(db, name), callee_ty.clone())
+                    }
+                    _ => None,
+                };
+                match named {
+                    Some(named) => named,
+                    None => self.expr(body, callee)?,
+                }
+            }
+            None if !matches!(
+                &body.exprs(db).get(callee).kind,
+                ExprKind::Ident(_) | ExprKind::Field { .. }
+            ) =>
+            {
+                if let Some((_, evidence)) = found.first() {
+                    invoke = Some(self.evidence(evidence)?);
+                }
+                self.expr(body, callee)?
+            }
+            _ => return refuse("a call whose callee is not resolved"),
+        };
+        let mut members = vec![("callee", callee_node), ("args", a(args))];
+        if let Some(invoke) = invoke {
+            members.push(("invoke", invoke));
+        }
+        members.push(("ty", ty));
+        Ok(node("call", members))
+    }
+
+    fn pair(&self, head: KJson, head_ty: Ty<'db>, tail: KJson, tail_ty: Ty<'db>) -> R<KJson> {
+        let db = self.db();
+        let pair_ty = Ty::named(
+            db,
+            TyCtor::Builtin(BuiltinTyCtor::Pair),
+            vec![head_ty, tail_ty],
+        );
+        Ok(node(
+            "call",
+            vec![
+                (
+                    "callee",
+                    node(
+                        "builtinCtor",
+                        vec![
+                            ("name", s("pair")),
+                            ("ty", self.fn_ty(vec![head_ty, tail_ty], pair_ty)?),
+                        ],
+                    ),
+                ),
+                ("args", a(vec![head, tail])),
+                ("ty", self.w.ty(pair_ty)?),
+            ],
+        ))
+    }
+
+    /// A tuple as nested pairs, with its type.
+    fn tuple(&mut self, body: FuncBody<'db>, elems: &[Id<Expr<'db>>]) -> R<(KJson, Ty<'db>)> {
+        let db = self.db();
+        match elems.split_first() {
+            None => Ok((
+                node(
+                    "builtinCtor",
+                    vec![("name", s("unit")), ("ty", self.w.ty(Ty::unit(db))?)],
+                ),
+                Ty::unit(db),
+            )),
+            Some((head, [])) => Ok((self.expr(body, *head)?, self.sem_ty(body, *head)?)),
+            Some((head, tail)) => {
+                let head_ty = self.sem_ty(body, *head)?;
+                let head = self.expr(body, *head)?;
+                let (tail, tail_ty) = self.tuple(body, tail)?;
+                let pair_ty = Ty::named(
+                    db,
+                    TyCtor::Builtin(BuiltinTyCtor::Pair),
+                    vec![head_ty, tail_ty],
+                );
+                Ok((self.pair(head, head_ty, tail, tail_ty)?, pair_ty))
+            }
+        }
+    }
+
+    fn expr(&mut self, body: FuncBody<'db>, id: Id<Expr<'db>>) -> R<KJson> {
+        let db = self.db();
+        let expr = body.exprs(db).get(id);
+        let sem_ty = self.sem_ty(body, id)?;
+        let ty = self.w.ty(sem_ty)?;
+        let resolution = self.resolution(body, id);
+        match &expr.kind {
+            ExprKind::Lit(LitKind::Number(text) | LitKind::Hex(text)) => {
+                let mut members = vec![("int", s(decimal(text)?))];
+                if let Some(via) =
+                    self.literal_via(self.index.integer_literal_evidence.get(&(body, id)))?
+                {
+                    members.push(("via", via));
+                }
+                members.push(("ty", ty));
+                Ok(node("lit", members))
+            }
+            ExprKind::Lit(LitKind::String(text)) => {
+                let mut members = vec![("value", s(string_value(text)?))];
+                if let Some(via) =
+                    self.literal_via(self.index.string_coercion_evidence.get(&(body, id)))?
+                {
+                    members.push(("via", via));
+                }
+                members.push(("ty", ty));
+                Ok(node("str", members))
+            }
+            ExprKind::Lit(LitKind::Error) | ExprKind::Error => refuse("a form that did not parse"),
+            ExprKind::Ident(name) => {
+                self.value(body, id, resolution, &ident_text(db, name), sem_ty)
+            }
+            ExprKind::Call { callee, args } => self.call(body, id, *callee, args, ty),
+            ExprKind::DotCtor { args, .. } => {
+                let callee_ty = |this: &Self| -> R<KJson> {
+                    let params = args
+                        .iter()
+                        .map(|arg| this.sem_ty(body, *arg))
+                        .collect::<R<Vec<_>>>()?;
+                    this.fn_ty(params, sem_ty)
+                };
+                let (ctor, arity) = match resolution {
+                    Some(hir_nameres::Resolution::Ctor { ty: adt, index }) => {
+                        let arity = self.ctor_arity(adt, index);
+                        if arity == Some(0) && args.is_empty() {
+                            return Ok(self.ctor_ref(adt, index, ty));
+                        }
+                        (self.ctor_ref(adt, index, callee_ty(self)?), arity)
+                    }
+                    Some(hir_nameres::Resolution::Builtin(
+                        hir_nameres::BuiltinKind::Constructor(ctor),
+                    )) => {
+                        if args.is_empty() {
+                            return Ok(node(
+                                "builtinCtor",
+                                vec![("name", s(builtin_ctor(ctor))), ("ty", ty)],
+                            ));
+                        }
+                        (
+                            node(
+                                "builtinCtor",
+                                vec![("name", s(builtin_ctor(ctor))), ("ty", callee_ty(self)?)],
+                            ),
+                            None,
+                        )
+                    }
+                    _ => return refuse("a constructor not chosen"),
+                };
+                if arity.is_some_and(|arity| arity != args.len()) {
+                    return refuse("a constructor used without all of its fields");
+                }
+                let args = args
+                    .iter()
+                    .map(|arg| self.expr(body, *arg))
+                    .collect::<R<Vec<_>>>()?;
+                Ok(node(
+                    "call",
+                    vec![("callee", ctor), ("args", a(args)), ("ty", ty)],
+                ))
+            }
+            ExprKind::BinOp { lhs, op, rhs } => {
+                let op = *op.atom();
+                let lhs_ty = self.sem_ty(body, *lhs)?;
+                let rhs_ty = self.sem_ty(body, *rhs)?;
+                let left = self.expr(body, *lhs)?;
+                let right = self.expr(body, *rhs)?;
+                let bool_lit = |this: &Self, value: &str| -> R<KJson> {
+                    Ok(node(
+                        "builtinCtor",
+                        vec![("name", s(value)), ("ty", this.w.ty(Ty::bool(db))?)],
+                    ))
+                };
+                let means = match op {
+                    BinOp::And => node(
+                        "if",
+                        vec![
+                            ("cond", left),
+                            ("then", right),
+                            ("else", bool_lit(self, "false")?),
+                            ("ty", ty.clone()),
+                        ],
+                    ),
+                    BinOp::Or => node(
+                        "if",
+                        vec![
+                            ("cond", left),
+                            ("then", bool_lit(self, "true")?),
+                            ("else", right),
+                            ("ty", ty.clone()),
+                        ],
+                    ),
+                    _ => {
+                        let callee_ty = self.fn_ty(vec![lhs_ty, rhs_ty], sem_ty)?;
+                        let callee = if let Some((_, method)) = overloaded_operator_method(op) {
+                            self.method_ref(None, method, &self.call_site(body, id, id), callee_ty)?
+                        } else if let Some(name) = plain_operator_function(op) {
+                            self.operator_function(name, body, id, callee_ty)?
+                        } else {
+                            return refuse("an operator that did not parse");
+                        };
+                        node(
+                            "call",
+                            vec![
+                                ("callee", callee),
+                                ("args", a(vec![left, right])),
+                                ("ty", ty.clone()),
+                            ],
+                        )
+                    }
+                };
+                Ok(node(
+                    "sugar",
+                    vec![
+                        ("form", o(vec![("binop", s(bin_op_text(op)))])),
+                        ("means", means),
+                        ("ty", ty),
+                    ],
+                ))
+            }
+            ExprKind::UnaryOp { op, expr: operand } => {
+                let op = *op.atom();
+                let operand_ty = self.sem_ty(body, *operand)?;
+                let arg = self.expr(body, *operand)?;
+                let callee_ty = self.fn_ty(vec![operand_ty], sem_ty)?;
+                let (text, callee) = match op {
+                    UnOp::Not => ("!", self.operator_function("not", body, id, callee_ty)?),
+                    UnOp::BitNot => (
+                        "~",
+                        self.method_ref(None, "bnot", &self.call_site(body, id, id), callee_ty)?,
+                    ),
+                    UnOp::Error => return refuse("an operator that did not parse"),
+                };
+                Ok(node(
+                    "sugar",
+                    vec![
+                        ("form", o(vec![("unop", s(text))])),
+                        (
+                            "means",
+                            node(
+                                "call",
+                                vec![
+                                    ("callee", callee),
+                                    ("args", a(vec![arg])),
+                                    ("ty", ty.clone()),
+                                ],
+                            ),
+                        ),
+                        ("ty", ty),
+                    ],
+                ))
+            }
+            ExprKind::Tuple(elems) => Ok(self.tuple(body, elems)?.0),
+            ExprKind::TypeAnnot { expr: inner, .. } => Ok(node(
+                "annot",
+                vec![("e", self.expr(body, *inner)?), ("ty", ty)],
+            )),
+            ExprKind::If {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let (cond, then_expr, else_expr) = self
+                    .view()
+                    .if_expr_match(body, id)
+                    .map(|view| (view.cond, view.then_expr, view.else_expr))
+                    .unwrap_or((*cond, *then_expr, *else_expr));
+                Ok(node(
+                    "if",
+                    vec![
+                        ("cond", self.expr(body, cond)?),
+                        ("then", self.expr(body, then_expr)?),
+                        ("else", self.expr(body, else_expr)?),
+                        ("ty", ty),
+                    ],
+                ))
+            }
+            ExprKind::Proxy { .. } => {
+                let TyKind::Named {
+                    ctor: TyCtor::User(user),
+                    ..
+                } = sem_ty.kind(db)
+                else {
+                    return refuse("a proxy whose type is not a type of the program");
+                };
+                let Some(index) = self.w.driver.adts.get(&user.def).and_then(|info| {
+                    info.adt
+                        .ctors(db)
+                        .iter()
+                        .position(|ctor| ident_text(db, &ctor.name) == "Proxy")
+                }) else {
+                    return refuse("a proxy whose type has no constructor Proxy");
+                };
+                Ok(self.w.ctor_node(user.def, index, ty))
+            }
+            ExprKind::Lambda {
+                params,
+                body: lambda,
+                ..
+            } => {
+                let TyKind::Function {
+                    params: param_tys,
+                    ret,
+                } = sem_ty.kind(db)
+                else {
+                    return refuse("a lambda whose type is not a function's");
+                };
+                if param_tys.len() != params.atom().len() {
+                    return refuse("a lambda whose parameters are not its type's");
+                }
+                let names = param_names(db, params.atom());
+                let mut written = Vec::new();
+                for (index, (name, param_ty)) in names.iter().zip(param_tys).enumerate() {
+                    let local = self.local(LocalKey::Param(*lambda, index as u32));
+                    written.push(o(vec![
+                        ("local", n(local)),
+                        ("name", s(name)),
+                        ("ty", self.w.ty(*param_ty)?),
+                    ]));
+                }
+                let stmts = self.stmts(*lambda, lambda.top_level_stmts(db))?;
+                Ok(node(
+                    "lambda",
+                    vec![
+                        ("params", a(written)),
+                        ("ret", self.w.ty(*ret)?),
+                        ("body", a(stmts)),
+                        ("ty", ty),
+                    ],
+                ))
+            }
+            ExprKind::Field { field, .. } => match resolution {
+                Some(
+                    resolution @ (hir_nameres::Resolution::Ctor { .. }
+                    | hir_nameres::Resolution::Builtin(_)
+                    | hir_nameres::Resolution::ClassMethod { .. }
+                    | hir_nameres::Resolution::Def {
+                        kind: hir_nameres::DefResolutionKind::Function,
+                        ..
+                    }
+                    | hir_nameres::Resolution::Field(_)),
+                ) => self.value(body, id, Some(resolution), &ident_text(db, field), sem_ty),
+                _ if ident_text(db, field) == "length" => refuse("a length"),
+                _ => refuse("a field of a value"),
+            },
+            ExprKind::Index { base, .. } if self.is_storage_index_expr(body, *base) => {
+                let (place, place_ty) = self.storage_index_place(body, id)?;
+                // An element that is itself a collection is its place.
+                let means = if ty_is_storage_collection(db, sem_ty) {
+                    place
+                } else {
+                    let load_ty = Ty::function(db, vec![place_ty], sem_ty);
+                    let callee = self.field_method("CanStore", "load", load_ty)?;
+                    node(
+                        "call",
+                        vec![
+                            ("callee", callee),
+                            ("args", a(vec![place])),
+                            ("ty", ty.clone()),
+                        ],
+                    )
+                };
+                Ok(node(
+                    "sugar",
+                    vec![
+                        ("form", o(vec![("index", s("read"))])),
+                        ("means", means),
+                        ("ty", ty),
+                    ],
+                ))
+            }
+            ExprKind::Index { .. } => refuse("an index"),
+            ExprKind::Slice { .. } => refuse("a slice"),
+            ExprKind::NewArray { .. } => refuse("a new array"),
+            ExprKind::Array(_) => refuse("an array literal"),
+        }
+    }
+
+    fn pat(&mut self, body: FuncBody<'db>, id: Id<Pat<'db>>) -> R<KJson> {
+        let db = self.db();
+        let pat = body.pats(db).get(id);
+        let sem_ty = match self.index.pat_tys.get(&(body, id)) {
+            Some(ty) => *ty,
+            None => return refuse("a pattern without a type"),
+        };
+        let ty = self.w.ty(sem_ty)?;
+        let resolution = self.index.pat_resolutions.get(&(body, id)).cloned();
+        let args = |this: &mut Self, args: &[Id<Pat<'db>>]| -> R<KJson> {
+            Ok(a(args
+                .iter()
+                .map(|arg| this.pat(body, *arg))
+                .collect::<R<Vec<_>>>()?))
+        };
+        match &pat.kind {
+            PatKind::Wildcard => Ok(node("wild", vec![("ty", ty)])),
+            PatKind::Var(name) => match resolution {
+                Some(hir_nameres::Resolution::Builtin(hir_nameres::BuiltinKind::Constructor(
+                    ctor,
+                ))) => Ok(node(
+                    "builtinCtor",
+                    vec![("name", s(builtin_ctor(ctor))), ("args", a(vec![])), ("ty", ty)],
+                )),
+                Some(hir_nameres::Resolution::Ctor { ty: adt, index }) => {
+                    Ok(self.ctor_pat(adt, index, a(vec![]), ty))
+                }
+                _ => {
+                    let local = self.local(LocalKey::Pat(body, id));
+                    Ok(node(
+                        "var",
+                        vec![
+                            ("local", n(local)),
+                            ("name", s(ident_text(db, name))),
+                            ("ty", ty),
+                        ],
+                    ))
+                }
+            },
+            PatKind::Lit(LitKind::Number(text) | LitKind::Hex(text)) => {
+                let mut members = vec![("int", s(decimal(text)?))];
+                if let Some(via) = self
+                    .literal_via(self.index.integer_literal_pattern_evidence.get(&(body, id)))?
+                {
+                    members.push(("via", via));
+                }
+                members.push(("ty", ty));
+                Ok(node("lit", members))
+            }
+            PatKind::Lit(LitKind::String(_)) => refuse("a string as a pattern"),
+            PatKind::Lit(LitKind::Error) | PatKind::Error => refuse("a form that did not parse"),
+            PatKind::Ctor { args: arg_pats, .. } => match resolution {
+                Some(hir_nameres::Resolution::Ctor { ty: adt, index }) => {
+                    let args = args(self, arg_pats)?;
+                    Ok(self.ctor_pat(adt, index, args, ty))
+                }
+                Some(hir_nameres::Resolution::Builtin(hir_nameres::BuiltinKind::Constructor(
+                    ctor,
+                ))) => Ok(node(
+                    "builtinCtor",
+                    vec![
+                        ("name", s(builtin_ctor(ctor))),
+                        ("args", args(self, arg_pats)?),
+                        ("ty", ty),
+                    ],
+                )),
+                _ => refuse("a pattern whose constructor is not resolved"),
+            },
+            PatKind::Tuple { elems } => Ok(self.tuple_pat(body, elems)?.0),
+            PatKind::ComptimeLabel { .. } => refuse("a comptime label as a pattern"),
+        }
+    }
+
+    fn ctor_pat(
+        &self,
+        adt: DefId<'db>,
+        index: hir_nameres::CtorIndex,
+        args: KJson,
+        ty: KJson,
+    ) -> KJson {
+        let KJson::Obj(mut members) = self.ctor_ref(adt, index, ty) else {
+            unreachable!("a constructor is written as an object");
+        };
+        members.insert(members.len() - 1, ("args".to_owned(), args));
+        KJson::Obj(members)
+    }
+
+    /// A tuple pattern as nested pairs, with its type.
+    fn tuple_pat(&mut self, body: FuncBody<'db>, elems: &[Id<Pat<'db>>]) -> R<(KJson, Ty<'db>)> {
+        let db = self.db();
+        let pat_ty = |this: &Self, pat: Id<Pat<'db>>| match this.index.pat_tys.get(&(body, pat)) {
+            Some(ty) => Ok(*ty),
+            None => refuse("a pattern without a type"),
+        };
+        match elems.split_first() {
+            None => Ok((
+                node(
+                    "builtinCtor",
+                    vec![
+                        ("name", s("unit")),
+                        ("args", a(vec![])),
+                        ("ty", self.w.ty(Ty::unit(db))?),
+                    ],
+                ),
+                Ty::unit(db),
+            )),
+            Some((head, [])) => Ok((self.pat(body, *head)?, pat_ty(self, *head)?)),
+            Some((head, tail)) => {
+                let head_ty = pat_ty(self, *head)?;
+                let head = self.pat(body, *head)?;
+                let (tail, tail_ty) = self.tuple_pat(body, tail)?;
+                let pair_ty = Ty::named(
+                    db,
+                    TyCtor::Builtin(BuiltinTyCtor::Pair),
+                    vec![head_ty, tail_ty],
+                );
+                Ok((
+                    node(
+                        "builtinCtor",
+                        vec![
+                            ("name", s("pair")),
+                            ("args", a(vec![head, tail])),
+                            ("ty", self.w.ty(pair_ty)?),
+                        ],
+                    ),
+                    pair_ty,
+                ))
+            }
+        }
+    }
+
+    fn stmts(&mut self, body: FuncBody<'db>, stmts: &[Id<Stmt<'db>>]) -> R<Vec<KJson>> {
+        stmts.iter().map(|stmt| self.stmt(body, *stmt)).collect()
+    }
+
+    /// The statements of a branch, a loop's body or an arm. The source's
+    /// braces are a block of their own in the tree; a region that is one
+    /// block is written as that block's statements.
+    fn region(&mut self, body: FuncBody<'db>, stmts: &[Id<Stmt<'db>>]) -> R<Vec<KJson>> {
+        if let [only] = stmts
+            && let StmtKind::Block { body: inner } = &body.stmts(self.db()).get(*only).kind
+        {
+            return self.stmts(body, inner);
+        }
+        self.stmts(body, stmts)
+    }
+
+    fn stmt(&mut self, body: FuncBody<'db>, id: Id<Stmt<'db>>) -> R<KJson> {
+        let db = self.db();
+        let stmt = body.stmts(db).get(id);
+        match &stmt.kind {
+            StmtKind::Let {
+                comptime,
+                name,
+                init,
+                ..
+            } => {
+                let sem_ty = match self.index.let_tys.get(&(body, id)) {
+                    Some(ty) => *ty,
+                    None => match init {
+                        Some(init) => self.sem_ty(body, *init)?,
+                        None => return refuse("a let without a type"),
+                    },
+                };
+                let init = match init {
+                    Some(init) => Some(self.expr(body, *init)?),
+                    None => None,
+                };
+                let mut members = vec![
+                    ("local", n(self.local(LocalKey::Let(body, id)))),
+                    ("name", s(ident_text(db, name))),
+                    ("ty", self.w.ty(sem_ty)?),
+                ];
+                if let Some(init) = init {
+                    members.push(("init", init));
+                }
+                members.push((
+                    "comptime",
+                    KJson::Bool(
+                        comptime.is_some()
+                            || ty_is_comptime(db, sem_ty)
+                            || self.index.comptime_let_stmts.contains(&(body, id)),
+                    ),
+                ));
+                Ok(node("let", members))
+            }
+            StmtKind::Return(value) => Ok(node(
+                "return",
+                match value {
+                    Some(value) => vec![("value", self.expr(body, *value)?)],
+                    None => vec![],
+                },
+            )),
+            StmtKind::Expr(expr) => Ok(node("expr", vec![("e", self.expr(body, *expr)?)])),
+            StmtKind::Assign { op, lhs, rhs } => {
+                let target = body.exprs(db).get(*lhs);
+                if let ExprKind::Index { base, .. } = &target.kind
+                    && self.is_storage_index_expr(body, *base)
+                {
+                    if *op != AssignOp::Plain {
+                        return refuse("a compound assignment");
+                    }
+                    return self.storage_index_store(body, *lhs, *rhs);
+                }
+                let ExprKind::Ident(name) = &target.kind else {
+                    return refuse(match &target.kind {
+                        ExprKind::Index { .. } => "an assignment to an index",
+                        ExprKind::Field { .. } => "an assignment to a field of a value",
+                        _ => "an assignment to a form that is not a name",
+                    });
+                };
+                let name = ident_text(db, name);
+                let resolution = self.resolution(body, *lhs);
+                if *op != AssignOp::Plain {
+                    return refuse("a compound assignment");
+                }
+                if let Some(hir_nameres::Resolution::Field(field)) = resolution {
+                    if matches!(&body.exprs(db).get(*rhs).kind, ExprKind::Array(_)) {
+                        return refuse("an array literal");
+                    }
+                    let (place, place_ty, field_name) = self.field_ref(field)?;
+                    let unit = Ty::unit(db);
+                    let assign_ty =
+                        Ty::function(db, vec![place_ty, self.sem_ty(body, *rhs)?], unit);
+                    let callee = self.field_method("Assign", "assign", assign_ty)?;
+                    let value = self.expr(body, *rhs)?;
+                    let call = node(
+                        "call",
+                        vec![
+                            ("callee", callee),
+                            ("args", a(vec![place, value])),
+                            ("ty", self.w.ty(unit)?),
+                        ],
+                    );
+                    return Ok(node(
+                        "sugar",
+                        vec![
+                            ("form", o(vec![("fieldWrite", s(field_name))])),
+                            ("means", a(vec![node("expr", vec![("e", call)])])),
+                        ],
+                    ));
+                }
+                let value = self.expr(body, *rhs)?;
+                let mut members = match resolution {
+                    Some(hir_nameres::Resolution::Local(
+                        hir_nameres::LocalBinding::Let { body, stmt },
+                    )) => vec![("local", n(self.local(LocalKey::Let(body, stmt))))],
+                    Some(hir_nameres::Resolution::Local(
+                        hir_nameres::LocalBinding::Pattern { body, pat },
+                    )) => vec![("local", n(self.local(LocalKey::Pat(body, pat))))],
+                    Some(hir_nameres::Resolution::Param(param)) if param.body == self.root => {
+                        vec![("param", n(param.index.as_u32() as usize))]
+                    }
+                    Some(hir_nameres::Resolution::Param(param)) => vec![(
+                        "local",
+                        n(self.local(LocalKey::Param(param.body, param.index.as_u32()))),
+                    )],
+                    _ => return refuse("an assignment to a name that is not a local"),
+                };
+                members.push(("name", s(name)));
+                members.push(("value", value));
+                Ok(node("assign", members))
+            }
+            StmtKind::Match { scrutinees, arms } => {
+                let scrutinees = scrutinees
+                    .iter()
+                    .map(|expr| self.expr(body, *expr))
+                    .collect::<R<Vec<_>>>()?;
+                let arms = arms
+                    .iter()
+                    .map(|arm| {
+                        let pats = arm
+                            .pats
+                            .iter()
+                            .map(|pat| self.pat(body, *pat))
+                            .collect::<R<Vec<_>>>()?;
+                        Ok(o(vec![
+                            ("pats", a(pats)),
+                            ("body", a(self.region(body, &arm.body)?)),
+                        ]))
+                    })
+                    .collect::<R<Vec<_>>>()?;
+                Ok(node(
+                    "match",
+                    vec![("scrutinees", a(scrutinees)), ("arms", a(arms))],
+                ))
+            }
+            StmtKind::For {
+                init,
+                cond,
+                post,
+                body: inner,
+            } => Ok(node(
+                "for",
+                vec![
+                    ("init", a(self.stmts(body, init)?)),
+                    ("cond", self.expr(body, *cond)?),
+                    ("post", a(self.stmts(body, post)?)),
+                    ("body", a(self.region(body, inner)?)),
+                ],
+            )),
+            StmtKind::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                let (cond, then_body, else_body) = match self.view().if_stmt_match(body, id) {
+                    Some(view) => (
+                        view.cond,
+                        view.then_body.to_vec(),
+                        view.else_body.map(|body| body.to_vec()),
+                    ),
+                    None => (*cond, then_body.clone(), else_body.clone()),
+                };
+                let mut members = vec![
+                    ("cond", self.expr(body, cond)?),
+                    ("then", a(self.region(body, &then_body)?)),
+                ];
+                if let Some(else_body) = else_body {
+                    members.push(("else", a(self.region(body, &else_body)?)));
+                }
+                Ok(node("if", members))
+            }
+            StmtKind::Block { body: inner } => {
+                Ok(node("block", vec![("body", a(self.stmts(body, inner)?))]))
+            }
+            StmtKind::Assembly { body: yul } => {
+                let mut functions = Vec::new();
+                collect_yul_functions(db, yul, &mut functions);
+                Ok(node(
+                    "assembly",
+                    vec![("body", a(self.yul_stmts(yul, &functions)?))],
+                ))
+            }
+            StmtKind::Break => Ok(node("break", vec![])),
+            StmtKind::Continue => Ok(node("continue", vec![])),
+            StmtKind::Error => refuse("a form that did not parse"),
+        }
+    }
+
+    /// What a name in assembly is: a local or a parameter of the function,
+    /// or a name of the assembly's own.
+    fn yul_name(&mut self, name: &SpannedElem<'db, Ident<'db>>) -> Vec<(&'static str, KJson)> {
+        let db = self.db();
+        let text = ident_text(db, name);
+        match self.assembly.get(&name.span(db)).cloned() {
+            Some(hir_nameres::Resolution::Local(hir_nameres::LocalBinding::Let { body, stmt })) => {
+                vec![
+                    ("local", n(self.local(LocalKey::Let(body, stmt)))),
+                    ("name", s(text)),
+                ]
+            }
+            Some(hir_nameres::Resolution::Local(hir_nameres::LocalBinding::Pattern {
+                body,
+                pat,
+            })) => vec![
+                ("local", n(self.local(LocalKey::Pat(body, pat)))),
+                ("name", s(text)),
+            ],
+            Some(hir_nameres::Resolution::Param(param)) if param.body == self.root => vec![
+                ("index", n(param.index.as_u32() as usize)),
+                ("name", s(text)),
+            ],
+            Some(hir_nameres::Resolution::Param(param)) => vec![
+                (
+                    "local",
+                    n(self.local(LocalKey::Param(param.body, param.index.as_u32()))),
+                ),
+                ("name", s(text)),
+            ],
+            _ => vec![("yul", s(text))],
+        }
+    }
+
+    fn yul_names(&mut self, names: &[SpannedElem<'db, Ident<'db>>]) -> KJson {
+        a(names
+            .iter()
+            .map(|name| o(self.yul_name(name)))
+            .collect())
+    }
+
+    fn yul_stmts(&mut self, stmts: &[YulStmt<'db>], functions: &[String]) -> R<Vec<KJson>> {
+        stmts
+            .iter()
+            .map(|stmt| self.yul_stmt(stmt, functions))
+            .collect()
+    }
+
+    fn yul_stmt(&mut self, stmt: &YulStmt<'db>, functions: &[String]) -> R<KJson> {
+        let db = self.db();
+        Ok(match &stmt.kind {
+            YulStmtKind::Block(body) => {
+                node("block", vec![("body", a(self.yul_stmts(body, functions)?))])
+            }
+            YulStmtKind::Let { names, init } => {
+                let mut members = vec![("names", self.yul_names(names))];
+                if let Some(init) = init {
+                    members.push(("init", self.yul_expr(init, functions)?));
+                }
+                node("let", members)
+            }
+            YulStmtKind::Assign { names, value } => node(
+                "assign",
+                vec![
+                    ("names", self.yul_names(names)),
+                    ("value", self.yul_expr(value, functions)?),
+                ],
+            ),
+            YulStmtKind::Expr(expr) => node("expr", vec![("e", self.yul_expr(expr, functions)?)]),
+            YulStmtKind::If { cond, body } => node(
+                "if",
+                vec![
+                    ("cond", self.yul_expr(cond, functions)?),
+                    ("body", a(self.yul_stmts(body, functions)?)),
+                ],
+            ),
+            YulStmtKind::For {
+                init,
+                cond,
+                post,
+                body,
+            } => node(
+                "for",
+                vec![
+                    ("init", a(self.yul_stmts(init, functions)?)),
+                    ("cond", self.yul_expr(cond, functions)?),
+                    ("post", a(self.yul_stmts(post, functions)?)),
+                    ("body", a(self.yul_stmts(body, functions)?)),
+                ],
+            ),
+            YulStmtKind::Switch {
+                expr,
+                cases,
+                default,
+            } => {
+                let cases = cases
+                    .iter()
+                    .map(|case| {
+                        Ok(o(vec![
+                            ("lit", yul_lit(&case.lit)?),
+                            ("body", a(self.yul_stmts(&case.body, functions)?)),
+                        ]))
+                    })
+                    .collect::<R<Vec<_>>>()?;
+                let mut members = vec![
+                    ("value", self.yul_expr(expr, functions)?),
+                    ("cases", a(cases)),
+                ];
+                if let Some(default) = default {
+                    members.push(("default", a(self.yul_stmts(default, functions)?)));
+                }
+                node("switch", members)
+            }
+            YulStmtKind::FunctionDef {
+                name,
+                params,
+                rets,
+                body,
+            } => node(
+                "function",
+                vec![
+                    ("name", s(ident_text(db, name))),
+                    (
+                        "params",
+                        a(params.iter().map(|name| s(ident_text(db, name))).collect()),
+                    ),
+                    (
+                        "rets",
+                        a(rets.iter().map(|name| s(ident_text(db, name))).collect()),
+                    ),
+                    ("body", a(self.yul_stmts(body, functions)?)),
+                ],
+            ),
+            YulStmtKind::Leave => node("leave", vec![]),
+            YulStmtKind::Break => node("break", vec![]),
+            YulStmtKind::Continue => node("continue", vec![]),
+            YulStmtKind::Error => return refuse("assembly that did not parse"),
+        })
+    }
+
+    fn yul_expr(&mut self, expr: &YulExpr<'db>, functions: &[String]) -> R<KJson> {
+        let db = self.db();
+        Ok(match &expr.kind {
+            YulExprKind::Lit(lit) => yul_lit(lit)?,
+            YulExprKind::Ident(name) => {
+                let members = self.yul_name(name);
+                let kind = match members.first() {
+                    Some(("local", _)) => "local",
+                    Some(("index", _)) => "param",
+                    _ => "yul",
+                };
+                node(kind, members)
+            }
+            YulExprKind::Call { name, args } => {
+                let text = ident_text(db, name);
+                let callee = if functions.contains(&text) {
+                    o(vec![("function", s(text))])
+                } else {
+                    o(vec![("opcode", s(text))])
+                };
+                let args = args
+                    .iter()
+                    .map(|arg| self.yul_expr(arg, functions))
+                    .collect::<R<Vec<_>>>()?;
+                node("call", vec![("name", callee), ("args", a(args))])
+            }
+            YulExprKind::Error => return refuse("assembly that did not parse"),
+        })
+    }
+}
+
+/// What a string literal's spelling stands for.
+fn string_value(text: &str) -> R<String> {
+    match hir::string_literal::decode_string_literal(text) {
+        Some(value) => Ok(value),
+        None => refuse("a string literal that does not decode"),
+    }
+}
+
+fn yul_lit(lit: &YulLitKind) -> R<KJson> {
+    Ok(match lit {
+        YulLitKind::Number(text) | YulLitKind::Hex(text) => {
+            node("lit", vec![("int", s(decimal(text)?))])
+        }
+        YulLitKind::String(text) => node("str", vec![("value", s(string_value(text)?))]),
+        YulLitKind::Bool(value) => node("bool", vec![("value", KJson::Bool(*value))]),
+        YulLitKind::Error => return refuse("assembly that did not parse"),
+    })
+}
+
+fn collect_yul_functions<'db>(db: &'db dyn Db, stmts: &[YulStmt<'db>], out: &mut Vec<String>) {
+    for stmt in stmts {
+        match &stmt.kind {
+            YulStmtKind::FunctionDef { name, body, .. } => {
+                out.push(ident_text(db, name));
+                collect_yul_functions(db, body, out);
+            }
+            YulStmtKind::Block(body) | YulStmtKind::If { body, .. } => {
+                collect_yul_functions(db, body, out);
+            }
+            YulStmtKind::For {
+                init, post, body, ..
+            } => {
+                collect_yul_functions(db, init, out);
+                collect_yul_functions(db, post, out);
+                collect_yul_functions(db, body, out);
+            }
+            YulStmtKind::Switch { cases, default, .. } => {
+                for case in cases {
+                    collect_yul_functions(db, &case.body, out);
+                }
+                if let Some(default) = default {
+                    collect_yul_functions(db, default, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn derived_kind(kind: &DerivedClauseKind<'_>) -> &'static str {
+    match kind {
+        DerivedClauseKind::Generic { .. } => "Generic",
+        DerivedClauseKind::AbiAttribs { .. } => "AbiAttribs",
+        DerivedClauseKind::AbiEncode { .. } => "AbiEncode",
+        DerivedClauseKind::AbiDecode { .. } => "AbiDecode",
+        DerivedClauseKind::StorageSize { .. } => "StorageSize",
+        DerivedClauseKind::CanStore { .. } => "CanStore",
+        DerivedClauseKind::Class { .. } => "Class",
+        DerivedClauseKind::Closure => "Closure",
+    }
+}

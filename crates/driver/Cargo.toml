@@ -26,4 +26,9 @@ tracing-subscriber = { workspace = true }
 yul = { path = "../yul", package = "solcore-yul" }
 vfs = { workspace = true }
 serde_json = "1"
+sha2 = "0.10"
 solcore-lsp = { path = "../lsp", features = ["native"] }
+
+[dev-dependencies]
+dir-test = "0.4.1"
+tempfile = "3"

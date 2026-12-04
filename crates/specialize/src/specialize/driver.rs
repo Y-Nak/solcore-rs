@@ -1085,7 +1085,7 @@ impl<'db> Driver<'db> {
         });
     }
 
-    fn try_infer_result(
+    pub(super) fn try_infer_result(
         &mut self,
         info: &FunctionInfo<'db>,
         body: FuncBody<'db>,

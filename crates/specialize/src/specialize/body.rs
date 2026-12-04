@@ -26,25 +26,25 @@ type ValueEvidenceKey<'db> = (FuncBody<'db>, Id<Expr<'db>>, DefId<'db>);
 type LogicalEvidenceBindings<'db> = Vec<(Pred<'db>, LogicalEvidence<'db>)>;
 
 pub(super) struct BodyIndex<'db> {
-    expr_tys: FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), Ty<'db>>,
-    closure_tys: FxHashMap<DefId<'db>, Ty<'db>>,
-    pat_tys: FxHashMap<(FuncBody<'db>, Id<Pat<'db>>), Ty<'db>>,
-    let_tys: FxHashMap<(FuncBody<'db>, Id<Stmt<'db>>), Ty<'db>>,
-    expr_resolutions: FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), hir_nameres::Resolution<'db>>,
-    pat_resolutions: FxHashMap<(FuncBody<'db>, Id<Pat<'db>>), hir_nameres::Resolution<'db>>,
-    call_evidence:
+    pub(super) expr_tys: FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), Ty<'db>>,
+    pub(super) closure_tys: FxHashMap<DefId<'db>, Ty<'db>>,
+    pub(super) pat_tys: FxHashMap<(FuncBody<'db>, Id<Pat<'db>>), Ty<'db>>,
+    pub(super) let_tys: FxHashMap<(FuncBody<'db>, Id<Stmt<'db>>), Ty<'db>>,
+    pub(super) expr_resolutions: FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), hir_nameres::Resolution<'db>>,
+    pub(super) pat_resolutions: FxHashMap<(FuncBody<'db>, Id<Pat<'db>>), hir_nameres::Resolution<'db>>,
+    pub(super) call_evidence:
         FxHashMap<(FuncBody<'db>, Id<Expr<'db>>, Id<Expr<'db>>), Vec<CallSiteEvidence<'db>>>,
-    function_value_evidence: FxHashMap<ValueEvidenceKey<'db>, LogicalEvidenceBindings<'db>>,
-    class_method_value_evidence: FxHashMap<ValueEvidenceKey<'db>, LogicalEvidence<'db>>,
-    class_method_value_bindings:
+    pub(super) function_value_evidence: FxHashMap<ValueEvidenceKey<'db>, LogicalEvidenceBindings<'db>>,
+    pub(super) class_method_value_evidence: FxHashMap<ValueEvidenceKey<'db>, LogicalEvidence<'db>>,
+    pub(super) class_method_value_bindings:
         FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), LogicalEvidenceBindings<'db>>,
-    string_coercion_evidence: FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), LogicalEvidence<'db>>,
-    integer_literal_evidence: FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), LogicalEvidence<'db>>,
-    integer_literal_pattern_evidence:
+    pub(super) string_coercion_evidence: FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), LogicalEvidence<'db>>,
+    pub(super) integer_literal_evidence: FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), LogicalEvidence<'db>>,
+    pub(super) integer_literal_pattern_evidence:
         FxHashMap<(FuncBody<'db>, Id<Pat<'db>>), LogicalEvidence<'db>>,
-    first_builtin_int_evidence: Option<CallSiteEvidence<'db>>,
-    comptime_let_stmts: FxHashSet<(FuncBody<'db>, Id<Stmt<'db>>)>,
-    comptime_obligations: FxHashMap<FuncBody<'db>, Vec<ComptimeObligation<'db>>>,
+    pub(super) first_builtin_int_evidence: Option<CallSiteEvidence<'db>>,
+    pub(super) comptime_let_stmts: FxHashSet<(FuncBody<'db>, Id<Stmt<'db>>)>,
+    pub(super) comptime_obligations: FxHashMap<FuncBody<'db>, Vec<ComptimeObligation<'db>>>,
 }
 
 impl<'db> BodyIndex<'db> {
@@ -3491,7 +3491,7 @@ fn bool_ctor_name(value: bool) -> &'static str {
     }
 }
 
-fn ty_is_storage_array<'db>(db: &'db dyn Db, ty: Ty<'db>) -> bool {
+pub(super) fn ty_is_storage_array<'db>(db: &'db dyn Db, ty: Ty<'db>) -> bool {
     let TyKind::Named {
         ctor: TyCtor::User(storage),
         args: storage_args,
@@ -3511,7 +3511,7 @@ fn ty_is_storage_array<'db>(db: &'db dyn Db, ty: Ty<'db>) -> bool {
     )
 }
 
-fn ty_is_storage_collection<'db>(db: &'db dyn Db, ty: Ty<'db>) -> bool {
+pub(super) fn ty_is_storage_collection<'db>(db: &'db dyn Db, ty: Ty<'db>) -> bool {
     let TyKind::Named {
         ctor: TyCtor::User(storage),
         args: storage_args,
@@ -3532,7 +3532,10 @@ fn ty_is_storage_collection<'db>(db: &'db dyn Db, ty: Ty<'db>) -> bool {
     )
 }
 
-fn storage_collection_element_ref_ty<'db>(db: &'db dyn Db, ty: Ty<'db>) -> Option<Ty<'db>> {
+pub(super) fn storage_collection_element_ref_ty<'db>(
+    db: &'db dyn Db,
+    ty: Ty<'db>,
+) -> Option<Ty<'db>> {
     let TyKind::Named {
         ctor: storage_ctor @ TyCtor::User(storage),
         args: storage_args,
