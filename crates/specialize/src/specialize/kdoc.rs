@@ -13,6 +13,8 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
+mod generic;
+
 use hir::{
     anchor::DefKind,
     ast::{
@@ -335,6 +337,7 @@ impl<'db> Writer<'db> {
         for item in module.items(db).clone() {
             self.item(module, item, sections);
         }
+        self.generic_instances(module, sections);
     }
 
     fn db(&self) -> &'db dyn Db {
@@ -1523,11 +1526,18 @@ impl<'a, 'db> BodyEvidence<'a, 'db> {
                 kind,
                 pred,
                 sub_evidence,
-            } => Ok(o(vec![
-                ("derived", s(derived_kind(kind))),
-                ("pred", self.w.pred(*pred)?),
-                ("sub", self.evidences(sub_evidence)?),
-            ])),
+            } => {
+                if let DerivedClauseKind::Generic { adt } = kind
+                    && let Some(proof) = self.w.generic_evidence(*adt, *pred)
+                {
+                    return proof;
+                }
+                Ok(o(vec![
+                    ("derived", s(derived_kind(kind))),
+                    ("pred", self.w.pred(*pred)?),
+                    ("sub", self.evidences(sub_evidence)?),
+                ]))
+            }
         }
     }
 

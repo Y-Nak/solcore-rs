@@ -349,6 +349,11 @@ impl<'a> DefinitionCheck<'a> {
             let slot = checked_index(&superclass["index"], supers.len(), "superclass", self.name);
             instantiate_superclass(&supers[slot], &child)
         } else if evidence.get("derived").is_some() {
+            assert_ne!(
+                evidence["pred"]["trait"], "std:Generic.Generic",
+                "{}: Generic evidence must name the ADT's impl",
+                self.name
+            );
             for sub in items(&evidence["sub"]) {
                 self.evidence(sub);
             }

@@ -22,6 +22,74 @@ fn minierc20_matches_golden_documents() {
 }
 
 #[test]
+fn derived_generic_is_an_ordinary_impl_in_the_adts_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("main.sol");
+    fs::write(
+        &entry,
+        r#"pragma solcore;
+import { Choice, Rep } from @shapes.types;
+import * from std.Generic;
+function convert<a>(x: Choice<a>) returns (Rep<a>) { return Generic.from(x); }
+function concrete(x: Rep<word>) returns (Choice<word>) { return Generic.to(x); }
+"#,
+    )
+    .unwrap();
+    let library = concat!(
+        "shapes=",
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/kdoc/generic"
+    );
+    let docs = emit_k_with_args(&entry, &["--lib", library]);
+    check_documents(&docs, None);
+    let shapes: Value = serde_json::from_str(&docs["shapes.k.json"]).unwrap();
+    let impls = shapes["impls"].as_array().unwrap();
+    // The other ADTs have zero constructors or an explicit opt-out.
+    assert_eq!(impls.len(), 1);
+    let instance = &impls[0];
+    assert_eq!(instance["name"], "shapes:types.Choice.impl#Generic");
+    assert_eq!(instance["typeParams"], serde_json::json!(["a"]));
+    assert_eq!(instance["head"]["trait"], "std:Generic.Generic");
+    assert_eq!(instance["default"], false);
+    assert_eq!(instance["preds"], serde_json::json!([]));
+    assert_eq!(instance["methods"].as_array().unwrap().len(), 2);
+    let functions = shapes["functions"].as_array().unwrap();
+    for (i, method, reference) in [(0, "from", "referenceFrom"), (1, "to", "referenceTo")] {
+        let slot = &instance["methods"][i];
+        assert_eq!(slot["method"], method);
+        let generated = functions
+            .iter()
+            .find(|f| f["name"] == slot["function"])
+            .unwrap();
+        let source = functions
+            .iter()
+            .find(|f| f["name"] == format!("shapes:types.{reference}"))
+            .unwrap();
+        assert!(source["body"].is_array());
+        for key in ["typeParams", "preds", "params", "ret", "body"] {
+            assert_eq!(generated[key], source[key], "{method} {key}");
+        }
+    }
+    let main: Value = serde_json::from_str(&docs["main.k.json"]).unwrap();
+    assert_eq!(main["impls"], serde_json::json!([]));
+    for (name, ty) in [
+        ("convert", serde_json::json!({"var": 0})),
+        ("concrete", serde_json::json!({"builtin": "word"})),
+    ] {
+        let caller = main["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == format!("main:main.{name}"))
+            .unwrap();
+        assert_eq!(
+            caller["body"][0]["value"]["callee"]["evidence"],
+            serde_json::json!({"impl": instance["name"], "tyArgs": [ty], "sub": []})
+        );
+    }
+}
+
+#[test]
 fn std_definitions_and_intrinsic_bodies_are_complete() {
     let doc: Value = serde_json::from_str(include_str!("fixtures/kdoc/std.k.json")).unwrap();
     let refused: Vec<_> = ["adts", "traits", "impls", "functions", "contracts"]
@@ -290,11 +358,16 @@ fn check_golden_documents(fixture: &str) {
 }
 
 fn emit_k_documents(input: &Path) -> BTreeMap<String, String> {
+    emit_k_with_args(input, &[])
+}
+
+fn emit_k_with_args(input: &Path, args: &[&str]) -> BTreeMap<String, String> {
     let dir = tempfile::tempdir().expect("create K document output directory");
     let std_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../std");
     let output = Command::new(env!("CARGO_BIN_EXE_solcore-driver"))
         .args(["--emit-k", "--color=never", "--std-root"])
         .arg(std_root)
+        .args(args)
         .arg("--output-dir")
         .arg(dir.path())
         .arg(input)
