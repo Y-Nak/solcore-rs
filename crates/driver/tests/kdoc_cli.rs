@@ -54,13 +54,13 @@ fn function_values_keep_type_arguments_that_appear_only_in_constraints() {
 }
 
 #[test]
-fn unreachable_invalid_std_module_is_reported_only_for_k() {
+fn unreachable_std_errors_and_warnings_stop_k_emission() {
     let dir = tempfile::tempdir().unwrap();
     let std_root = dir.path().join("std");
     fs::create_dir_all(std_root.join("nested")).unwrap();
     fs::write(
-        std_root.join("nested/broken.sol"),
-        "pragma solcore; function broken() returns (word) { return missing; }",
+        std_root.join("owner.sol"),
+        "pragma solcore; export { Fee }; trait Fee<t> { function fee(x: t) returns (word); }",
     )
     .unwrap();
     let entry = dir.path().join("main.sol");
@@ -69,21 +69,49 @@ fn unreachable_invalid_std_module_is_reported_only_for_k() {
         "pragma solcore; function f() returns (word) { return 1; }",
     )
     .unwrap();
-    let mut cli = Command::new(env!("CARGO_BIN_EXE_solcore-driver"));
-    cli.arg("--std-root")
-        .arg(&std_root)
-        .arg(&entry)
-        .current_dir(dir.path());
-    assert!(cli.output().unwrap().status.success());
-    let output = cli.arg("--emit-k").output().unwrap();
-    let error = String::from_utf8(output.stderr).unwrap();
-    assert!(!output.status.success());
-    assert!(
-        error.contains("broken.sol") && error.contains("missing"),
-        "{error}"
-    );
-    assert!(!dir.path().join("std.k.json").exists());
-    assert!(!dir.path().join("main.k.json").exists());
+    for (source, expected) in [
+        (
+            "function broken() returns (word) { return missing; }",
+            "missing",
+        ),
+        (
+            "import { Fee } from std.owner;
+             impl Fee<word> { function fee(x: word) returns (word) { return x; } }",
+            "error[SC0246]",
+        ),
+        (
+            "enum Flag { Off, On }
+             function pick(x: Flag) returns (word) {
+                 match (x) {
+                     case Flag.Off { return 0; }
+                     case Flag.Off { return 1; }
+                     default { return 0; }
+                 }
+             }",
+            "warning[SC0303]",
+        ),
+    ] {
+        fs::write(
+            std_root.join("nested/broken.sol"),
+            format!("pragma solcore;\n{source}"),
+        )
+        .unwrap();
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_solcore-driver"));
+        cli.arg("--std-root")
+            .arg(&std_root)
+            .arg(&entry)
+            .current_dir(dir.path());
+        assert!(cli.output().unwrap().status.success());
+        let output = cli.arg("--emit-k").output().unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success());
+        assert!(
+            error.contains("cannot emit K for std.nested.broken") && error.contains(expected),
+            "{error}"
+        );
+        assert!(!dir.path().join("std.k.json").exists());
+        assert!(!dir.path().join("main.k.json").exists());
+    }
 }
 
 #[dir_test(dir: "$CARGO_MANIFEST_DIR/../../tests/e2e", glob: "**/main.sol")]
@@ -182,13 +210,6 @@ fn emit_k_documents(input: &Path) -> BTreeMap<String, String> {
         output.status,
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr)
-            .lines()
-            .filter(|line| line.contains("tolerated"))
-            .collect::<Vec<_>>(),
-        ["k: tolerated 30 std diagnostics (SC0246) in std.unchecked.signed"],
     );
     let docs: BTreeMap<_, _> = fs::read_dir(dir.path())
         .expect("list K documents")

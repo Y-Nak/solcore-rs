@@ -1,13 +1,9 @@
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
 
-use hir::{
-    diag::{Diagnostic, DiagnosticCode, DiagnosticLevel},
-    input::SourceFile,
-};
+use hir::{diag::Diagnostic, input::SourceFile};
 use nameres::{Db as _, LibraryId, ModuleId, ModuleTree, module_id_from_key, module_key_for_path};
 
 use crate::{
@@ -98,46 +94,25 @@ pub(crate) fn k_documents(
             .collect::<String>()
     };
     let std_db = load_k_std(db.module_tree().std_root(db))?;
-    let mut tolerated = BTreeMap::new();
-    let checked = check_k_std(&std_db, &mut tolerated);
-    if !tolerated.is_empty() {
-        let count: usize = tolerated.values().map(Vec::len).sum();
-        let modules = tolerated.keys().cloned().collect::<Vec<_>>().join(", ");
-        eprintln!(
-            "k: tolerated {count} std diagnostics ({}) in {modules}",
-            DiagnosticCode::TYPECK_ORPHAN_INSTANCE
-        );
-    }
-    checked.map_err(|(module, errors)| {
+    check_k_std(&std_db).map_err(|(module, diagnostics)| {
         format!(
             "cannot emit K for {module}:\n{}",
-            render_diagnostics(&std_db, &errors, args),
+            render_diagnostics(&std_db, &diagnostics, args),
         )
     })?;
     Ok(specialize::k_documents(db, module, &std_db, &sha256))
 }
 
-fn check_k_std(
-    db: &DriverDb,
-    tolerated: &mut BTreeMap<String, Vec<Diagnostic>>,
-) -> Result<(), (String, Vec<Diagnostic>)> {
-    for (key, &file) in db.module_file_snapshot().files(db) {
+fn check_k_std(db: &DriverDb) -> Result<(), (String, Vec<Diagnostic>)> {
+    for key in db.module_file_snapshot().files(db).keys() {
         let id = module_id_from_key(db, key);
-        let (orphans, errors): (Vec<_>, Vec<_>) = nameres::module_diagnostics_with_bodies(db, id)
+        let diagnostics: Vec<_> = nameres::module_diagnostics_with_bodies(db, id)
             .into_iter()
             .chain(hir_ty::infer::check_module_types(db, id))
             .map(|diagnostic| diagnostic.lower(db))
-            .filter(|diagnostic| diagnostic.level == DiagnosticLevel::Error)
-            .partition(|diagnostic| {
-                key.library == LibraryId::Std
-                    && diagnostic.code.as_deref() == Some(DiagnosticCode::TYPECK_ORPHAN_INSTANCE)
-                    && diagnostic.primary_file(db) == Some(file)
-            });
-        if !orphans.is_empty() {
-            tolerated.insert(id.display(db).to_string(), orphans);
-        }
-        if !errors.is_empty() {
-            return Err((id.display(db).to_string(), errors));
+            .collect();
+        if !diagnostics.is_empty() {
+            return Err((id.display(db).to_string(), diagnostics));
         }
     }
     Ok(())
@@ -294,34 +269,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tolerated_std_diagnostics_match_the_known_impls() {
+    fn all_twelve_std_modules_check_without_diagnostics() {
         std::thread::Builder::new()
             .stack_size(crate::COMPILER_STACK_SIZE)
             .spawn(|| {
-                let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std").canonicalize().unwrap();
+                let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../std")
+                    .canonicalize()
+                    .unwrap();
                 let db = load_k_std(&root).unwrap();
-                let mut tolerated = BTreeMap::new();
-                check_k_std(&db, &mut tolerated).unwrap();
-
-                let mut actual = Vec::new();
-                for (module, diagnostics) in tolerated {
-                    for diagnostic in diagnostics {
-                        assert_eq!(diagnostic.code.as_deref(), Some("SC0246"));
-                        actual.push((module.clone(), diagnostic.message));
-                    }
-                }
-                let mut expected = Vec::new();
-                for width in [8, 16, 32, 64, 128, 256] {
-                    for op in ["Add", "Sub", "Mul", "Div", "Mod"] {
-                        expected.push((
-                            "std.unchecked.signed".to_owned(),
-                            format!("impl `int{width}: Unchecked{op}` must be defined next to its trait or its type"),
-                        ));
-                    }
-                }
-                actual.sort();
-                expected.sort();
-                assert_eq!(actual, expected);
+                assert_eq!(db.module_file_snapshot().files(&db).len(), 12);
+                check_k_std(&db).unwrap();
             })
             .unwrap()
             .join()

@@ -7,6 +7,7 @@ pragma solcore;
 import * from std;
 import { SigString } from std.dispatch;
 import { sdiv, smod, sgt, sar, signextend, mstore, sstore, sload } from std.opcodes;
+import std.unchecked.signed;
 
 // The shift amount type is open (any `ShiftAmount`), as in std.sol.
 pragma no-coverage-condition Shl, Shr;

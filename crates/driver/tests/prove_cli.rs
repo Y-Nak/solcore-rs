@@ -26,14 +26,7 @@ fn prove_refreshes_generated_files_without_rewriting_unchanged_files() {
     // Start in a subdirectory and use the driver's default std resolution.
     let output = run(prove(&proofs).arg("--no-build"));
     assert_success(&output);
-    assert_eq!(
-        stderr(&output)
-            .lines()
-            .filter(|line| line.contains("tolerated"))
-            .collect::<Vec<_>>(),
-        ["k: tolerated 30 std diagnostics (SC0246) in std.unchecked.signed"],
-    );
-    assert!(stderr(&output).contains("4 files written"));
+    assert_eq!(stderr(&output), "solcore prove: 4 files written\n");
     assert_names(&generated, &["Sol"]);
     assert_names(
         &sol,

@@ -2,7 +2,7 @@
  "format": "solcore.k/1",
  "library": "std",
  "compiler": "solcore-rs 0.1.0-alpha",
- "hash": "7d3c19062b23ba80f9b1e8572a6883d78c2bd719592609108f5f3aab135007bb",
+ "hash": "a70c2d8081713e1f51991bd3db1dfbb30d0e5e7ebc22fecbb657c5629dac7edf",
  "sources": [
   {"module":["ABIGeneric"],"path":"ABIGeneric.sol","hash":"4f1434a2744d36b8ae111c22e00dff6e00838ef3737b3c9a83ad8aa906d4796c"},
   {"module":["Generic"],"path":"Generic.sol","hash":"bfe53017fbbf8d15a6983c0915b7d8cd0d458c5340209d18429a402bedb9b3eb"},
@@ -11,7 +11,7 @@
   {"module":["eip712"],"path":"eip712.sol","hash":"5c561c79b81033aeb0c4139f08d3de9939ac6f8ae1e637c5b46c9ad9970a6a23"},
   {"module":["eip7951"],"path":"eip7951.sol","hash":"c208865c0e27d17d3594987f7e6a53fc763a1aabd103c6f9b3db534de1cc73f2"},
   {"module":["opcodes"],"path":"opcodes.sol","hash":"43ed90864ededdb832165004960ba11039750465c08498c634716bf5472c4102"},
-  {"module":["signed"],"path":"signed.sol","hash":"f169de68a729cd65ccd547bab4890160243ad9bea77b3bd449016c455b8b741f"},
+  {"module":["signed"],"path":"signed.sol","hash":"81c7e7c95380732f90b349cf6a7615645924d158d0334f7ea8ca42836f8440f3"},
   {"module":["std"],"path":"std.sol","hash":"1ded30485c312d2c0b16228460ce8bdf558cd9aa8c84cbbb313cdbf1021e6f2e"},
   {"module":["unchecked","signed"],"path":"unchecked/signed.sol","hash":"a43840dfeb4574ab21b8f722478d30057a9e552f8eb87fb4a09f5452e9ce16c2"},
   {"module":["unchecked","unsigned"],"path":"unchecked/unsigned.sol","hash":"6a254be4325b89e33ebe743295954674efa1b9c44f1fcbffccb9490cdd133426"},
