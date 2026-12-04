@@ -78,7 +78,7 @@ pub use self::{
         CalleeDiagnostic, ParameterDiagnostic, TypeckDiagnostic, ValueNamespace, ValuePosition,
     },
     schemes::{
-        adt_ctor_scheme, class_method_scheme, field_scheme, function_scheme,
+        adt_ctor_scheme, check_module_types, class_method_scheme, field_scheme, function_scheme,
         lower_normalized_function_with_inferred_signature, module_typeck_diagnostics,
         reachable_typeck_diagnostics,
     },
@@ -202,6 +202,19 @@ pub struct ExprTy<'db> {
     pub expr: Id<Expr<'db>>,
     /// Ground type or `Ty::unknown`.
     pub ty: Ty<'db>,
+}
+
+/// A named function's type arguments at one reference.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, salsa::SalsaValue)]
+pub struct FunctionInstantiation<'db> {
+    /// Body containing the reference.
+    pub body: FuncBody<'db>,
+    /// Callee, operator or function-value expression.
+    pub expr: Id<Expr<'db>>,
+    /// Definition whose scheme was instantiated.
+    pub function: DefId<'db>,
+    /// Solved type arguments in scheme binder order.
+    pub type_args: Vec<Ty<'db>>,
 }
 
 /// Ground type assigned to a pattern.
@@ -396,6 +409,8 @@ pub struct InferenceResult<'db> {
     pub root_scheme: TyScheme<'db>,
     /// Expression type table.
     pub expr_tys: Vec<ExprTy<'db>>,
+    /// Instantiations of polymorphic named functions at their references.
+    pub function_instantiations: Vec<FunctionInstantiation<'db>>,
     /// Callable signatures for inferred nominal closure types. Their identities
     /// remain nominal during trait selection; backends use these signatures to
     /// lower the original lambda body and parameters.

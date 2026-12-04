@@ -21,9 +21,104 @@ fn minierc20_matches_golden_documents() {
     check_golden_documents("128minierc20");
 }
 
+#[test]
+fn function_values_keep_type_arguments_that_appear_only_in_constraints() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../specialize/tests/fixtures/function_value_evidence/main.sol");
+    let docs = emit_k_documents(&input);
+    let main: Value = serde_json::from_str(&docs["main.k.json"]).unwrap();
+    for (caller, expected) in [
+        (
+            "main:a.localA",
+            serde_json::json!([{"adt":"main:a.AWord","args":[]},{"builtin":"word"}]),
+        ),
+        (
+            "main:b.localB",
+            serde_json::json!([{"adt":"main:b.BWord","args":[]},{"builtin":"bool"}]),
+        ),
+        (
+            "main:base.genericValue",
+            serde_json::json!([{"var":0},{"var":1}]),
+        ),
+    ] {
+        let function = main["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|function| function["name"] == caller)
+            .unwrap();
+        let reference = &function["body"][0]["init"];
+        assert_eq!(reference["name"], "main:base.run");
+        assert_eq!(reference["tyArgs"], expected, "{caller}");
+    }
+}
+
+#[test]
+fn unreachable_invalid_std_module_is_reported_only_for_k() {
+    let dir = tempfile::tempdir().unwrap();
+    let std_root = dir.path().join("std");
+    fs::create_dir_all(std_root.join("nested")).unwrap();
+    fs::write(
+        std_root.join("nested/broken.sol"),
+        "pragma solcore; function broken() returns (word) { return missing; }",
+    )
+    .unwrap();
+    let entry = dir.path().join("main.sol");
+    fs::write(
+        &entry,
+        "pragma solcore; function f() returns (word) { return 1; }",
+    )
+    .unwrap();
+    let mut cli = Command::new(env!("CARGO_BIN_EXE_solcore-driver"));
+    cli.arg("--std-root")
+        .arg(&std_root)
+        .arg(&entry)
+        .current_dir(dir.path());
+    assert!(cli.output().unwrap().status.success());
+    let output = cli.arg("--emit-k").output().unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(
+        error.contains("broken.sol") && error.contains("missing"),
+        "{error}"
+    );
+    assert!(!dir.path().join("std.k.json").exists());
+    assert!(!dir.path().join("main.k.json").exists());
+}
+
 #[dir_test(dir: "$CARGO_MANIFEST_DIR/../../tests/e2e", glob: "**/main.sol")]
 fn k_documents_are_well_formed(fixture: Fixture<&str>) {
     let docs = emit_k_documents(Path::new(fixture.path()));
+    assert!(
+        docs["std.k.json"] == include_str!("fixtures/kdoc/std.k.json"),
+        "{} emitted a different std document",
+        fixture.path()
+    );
+    check_documents(&docs);
+}
+
+#[test]
+fn storage_index_with_comptime_key_has_the_instantiated_lidx_signature() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("main.sol");
+    fs::write(
+        &entry,
+        "pragma solcore;
+import * from std;
+import * from std.dispatch;
+contract Example {
+    balances: mapping(address => uint256);
+    function set(comptime key: address, value: uint256) { balances[key] = value; }
+}
+",
+    )
+    .unwrap();
+    let docs = emit_k_documents(&entry);
+    assert!(docs["main.k.json"].contains(r#""k":"fn","name":"std:std.lidx""#));
+    check_documents(&docs);
+}
+
+fn check_documents(docs: &BTreeMap<String, String>) {
     let docs = docs
         .iter()
         .map(|(file, text)| {
@@ -87,6 +182,13 @@ fn emit_k_documents(input: &Path) -> BTreeMap<String, String> {
         output.status,
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .filter(|line| line.contains("tolerated"))
+            .collect::<Vec<_>>(),
+        ["k: tolerated 30 std diagnostics (SC0246) in std.unchecked.signed"],
     );
     let docs: BTreeMap<_, _> = fs::read_dir(dir.path())
         .expect("list K documents")

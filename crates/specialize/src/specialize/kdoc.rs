@@ -1,7 +1,8 @@
 //! The K document (draft): the typed program before specialization, written
 //! as data for a proof environment to load.
 //!
-//! One document is written for each library reachable from the entry module.
+//! One document covers all of std. The other libraries contain the modules
+//! reachable from the entry module.
 //! Nothing here specializes: the writer reads the index, the inference
 //! results and the evidence the specializer starts from, and writes every
 //! function generically. A function whose body has a form the writer does not
@@ -137,6 +138,7 @@ pub struct KDocument {
     pub refused: Vec<(String, String)>,
 }
 
+#[derive(Default)]
 struct Sections {
     library: String,
     sources: Vec<KJson>,
@@ -150,66 +152,50 @@ struct Sections {
     refused: Vec<(String, String)>,
 }
 
-/// Writes the K document of every library reachable from `module`.
+/// Writes the complete std document and the entry's reachable application libraries.
 ///
-/// `sha256` gives the lowercase hexadecimal SHA-256 of its argument. The
-/// documents come in an order in which each follows those it depends on.
+/// Each std module is its own inference entry in a database containing only std.
+/// `sha256` gives the lowercase hexadecimal SHA-256 of its argument. Documents
+/// follow their dependencies in the result.
 pub fn k_documents<'db>(
     db: &'db dyn Db,
     module: Module<'db>,
+    std_db: &dyn Db,
     sha256: &dyn Fn(&[u8]) -> String,
 ) -> Vec<KDocument> {
-    let prepared = prepare_module(db, module);
-    let driver = Driver::new(db, prepared, SpecializeOptions::default());
-    let mut generated = FxHashMap::default();
-    for module in &driver.modules {
-        let source = parse_file_to_hir(db, module.def_id_value(db).file(db)).module(db);
-        for origin in prepare_module(db, source).origins(db).entries() {
-            generated.insert(origin.def, (origin.kind, origin.contract));
+    let mut std = Sections {
+        library: "std".to_owned(),
+        ..Default::default()
+    };
+    // The file snapshot is ordered by logical module key.
+    for (key, &file) in std_db.module_file_snapshot().files(std_db) {
+        let module = parse_file_to_hir(std_db, file).module(std_db);
+        let mut writer = Writer::new(std_db, module);
+        writer.write_module(&key.logical_path, writer.driver.module, &mut std, sha256);
+    }
+    let mut pending = vec![std];
+
+    let mut writer = Writer::new(db, module);
+    let mut by_library = BTreeMap::<String, Vec<(Vec<String>, Module<'db>)>>::new();
+    for &module in &writer.driver.modules {
+        let (library, path) = writer.library_of(module.def_id_value(db).file(db));
+        if library != "std" {
+            by_library.entry(library).or_default().push((path, module));
         }
     }
-    let mut writer = Writer {
-        driver,
-        generated,
-        used: RefCell::new(BTreeSet::new()),
-    };
 
-    let mut by_library = BTreeMap::<String, Vec<(Vec<String>, Module<'db>)>>::new();
-    for module in writer.driver.modules.clone() {
-        let (library, path) = writer.library_of(module.def_id_value(db).file(db));
-        by_library.entry(library).or_default().push((path, module));
-    }
-
-    let mut pending = Vec::new();
     for (library, mut modules) in by_library {
         modules.sort_by(|left, right| left.0.cmp(&right.0));
-        writer.used.borrow_mut().clear();
         let mut sections = Sections {
-            library: library.clone(),
-            sources: Vec::new(),
-            adts: Vec::new(),
-            traits: Vec::new(),
-            impls: Vec::new(),
-            functions: Vec::new(),
-            contracts: Vec::new(),
-            depends: BTreeSet::new(),
-            written: 0,
-            refused: Vec::new(),
+            library,
+            ..Default::default()
         };
+        writer.used.borrow_mut().clear();
         for (path, module) in modules {
-            let file = module.def_id_value(db).file(db);
-            let content = file.content(db).clone().unwrap_or_default();
-            sections.sources.push(o(vec![
-                ("module", a(path.iter().map(s).collect())),
-                ("path", s(format!("{}.sol", path.join("/")))),
-                ("hash", s(sha256(content.as_bytes()))),
-            ]));
-            for item in module.items(db).clone() {
-                writer.item(module, item, &mut sections);
-            }
+            writer.write_module(&path, module, &mut sections, sha256);
         }
         sections.depends = writer.used.borrow().clone();
-        sections.depends.remove(&library);
+        sections.depends.remove(&sections.library);
         pending.push(sections);
     }
 
@@ -311,6 +297,42 @@ struct Writer<'db> {
 }
 
 impl<'db> Writer<'db> {
+    fn new(db: &'db dyn Db, module: Module<'db>) -> Self {
+        let driver = Driver::new(db, prepare_module(db, module), SpecializeOptions::default());
+        let mut generated = FxHashMap::default();
+        for module in &driver.modules {
+            let source = parse_file_to_hir(db, module.def_id_value(db).file(db)).module(db);
+            for origin in prepare_module(db, source).origins(db).entries() {
+                generated.insert(origin.def, (origin.kind, origin.contract));
+            }
+        }
+        Self {
+            driver,
+            generated,
+            used: RefCell::new(BTreeSet::new()),
+        }
+    }
+
+    fn write_module(
+        &mut self,
+        path: &[String],
+        module: Module<'db>,
+        sections: &mut Sections,
+        sha256: &dyn Fn(&[u8]) -> String,
+    ) {
+        let db = self.db();
+        let file = module.def_id_value(db).file(db);
+        let content = file.content(db).as_deref().unwrap_or_default();
+        sections.sources.push(o(vec![
+            ("module", a(path.iter().map(s).collect())),
+            ("path", s(format!("{}.sol", path.join("/")))),
+            ("hash", s(sha256(content.as_bytes()))),
+        ]));
+        for item in module.items(db).clone() {
+            self.item(module, item, sections);
+        }
+    }
+
     fn db(&self) -> &'db dyn Db {
         self.driver.db
     }
@@ -842,39 +864,33 @@ impl<'db> Writer<'db> {
         }
     }
 
-    /// std's function `name` and the assumptions it has when used at `callee_ty`.
-    fn std_function_preds(
+    fn instantiated_function(
         &self,
-        name: &str,
-        callee_ty: Ty<'db>,
-    ) -> R<(DefId<'db>, Vec<Pred<'db>>)> {
+        def: DefId<'db>,
+        scheme: hir_ty::TyScheme<'db>,
+        args: &[Ty<'db>],
+        evidence: Vec<KJson>,
+    ) -> R<KJson> {
         let db = self.db();
-        let Some(def) = self
-            .driver
-            .functions
-            .keys()
-            .copied()
-            .find(|def| is_canonical_std_def_named(db, *def, name))
-        else {
-            return refuse(format!("std's function {name}, not reachable"));
-        };
-        let Some(scheme) = module_id_for_source_file(db, def.file(db))
-            .and_then(|module| hir_ty::function_scheme(db, module, def))
-        else {
-            return refuse(format!("std's function {name}, without a type"));
-        };
-        let mut subst = TySubst::default();
-        if !subst.match_ty(db, scheme.body(db).ty(db), callee_ty) {
-            return refuse(format!("std's function {name} at a type that is not its own"));
+        let name = self.def_name(def);
+        if args.len() != scheme.binder_count(db) as usize {
+            return refuse(format!("missing type arguments for {name}"));
         }
-        let preds = scheme
-            .body(db)
-            .preds(db)
-            .iter()
-            .filter(|pred| matches!(pred.kind(db), PredKind::InClass { .. }))
-            .map(|pred| subst.apply_pred(db, *pred))
-            .collect();
-        Ok((def, preds))
+        let ty_args = self
+            .tys(args)
+            .map_err(|why| format!("type arguments of {name}: {why}"))?;
+        // Argument expressions can have undergone coercions, e.g. at a comptime
+        // parameter. The reference itself has the instantiated declaration's type.
+        let ty = TySubst::from_args(args.to_vec()).apply_ty(db, scheme.body(db).ty(db));
+        Ok(node(
+            "fn",
+            vec![
+                ("name", s(name)),
+                ("tyArgs", ty_args),
+                ("evidence", a(evidence)),
+                ("ty", self.ty(ty)?),
+            ],
+        ))
     }
 
     fn contract_of(&self, contract: DefId<'db>) -> R<(Module<'db>, ContractDef<'db>)> {
@@ -1553,36 +1569,41 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
     /// A function as a callee or a value, with the evidence `found` for it.
     fn function_ref(
         &self,
+        body: FuncBody<'db>,
+        expr: Id<Expr<'db>>,
         def: DefId<'db>,
         found: &[(Pred<'db>, LogicalEvidence<'db>)],
-        ty: KJson,
     ) -> R<KJson> {
         let db = self.db();
-        let wanted = module_id_for_source_file(db, def.file(db))
+        let scheme = module_id_for_source_file(db, def.file(db))
             .and_then(|module| hir_ty::function_scheme(db, module, def))
-            .map(|scheme| {
-                scheme
-                    .body(db)
-                    .preds(db)
-                    .iter()
-                    .filter(|pred| matches!(pred.kind(db), PredKind::InClass { .. }))
-                    .count()
-            });
-        if wanted.is_some_and(|wanted| wanted != found.len()) {
+            .ok_or("a use of a function without a type scheme")?;
+        let wanted = scheme
+            .body(db)
+            .preds(db)
+            .iter()
+            .filter(|pred| matches!(pred.kind(db), PredKind::InClass { .. }))
+            .count();
+        if wanted != found.len() {
             return refuse("a use of a function without evidence for each of its assumptions");
         }
+        let type_args = if scheme.binder_count(db) == 0 {
+            &[][..]
+        } else {
+            self.result
+                .function_instantiations
+                .iter()
+                .find(|site| site.body == body && site.expr == expr && site.function == def)
+                .ok_or("a function reference without its inferred type arguments")?
+                .type_args
+                .as_slice()
+        };
         let evidence = found
             .iter()
             .map(|(_, evidence)| self.evidence(evidence))
             .collect::<R<Vec<_>>>()?;
-        Ok(node(
-            "fn",
-            vec![
-                ("name", s(self.w.def_name(def))),
-                ("evidence", a(evidence)),
-                ("ty", ty),
-            ],
-        ))
+        self.w
+            .instantiated_function(def, scheme, type_args, evidence)
     }
 
     /// A trait's method as a callee or a value: the first evidence found is
@@ -1654,7 +1675,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
             Some(hir_nameres::Resolution::Def {
                 def,
                 kind: hir_nameres::DefResolutionKind::Function,
-            }) => self.function_ref(def, &self.call_site(body, expr, expr), callee_ty),
+            }) => self.function_ref(body, expr, def, &self.call_site(body, expr, expr)),
             Some(hir_nameres::Resolution::Builtin(kind)) => Ok(node(
                 "builtin",
                 vec![("name", s(builtin_name(kind))), ("ty", callee_ty)],
@@ -1769,7 +1790,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                     .get(&(body, id, def))
                     .cloned()
                     .unwrap_or_default();
-                self.function_ref(def, &found, ty)
+                self.function_ref(body, id, def, &found)
             }
             hir_nameres::Resolution::ClassMethod { class, name } => {
                 let found = self
@@ -1842,6 +1863,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                         "fn",
                         vec![
                             ("name", s(self.w.field_ref_name(contract, index))),
+                            ("tyArgs", a(vec![])),
                             ("evidence", a(vec![])),
                             ("ty", self.fn_ty(vec![], place_ty)?),
                         ],
@@ -1914,6 +1936,41 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         }
     }
 
+    /// Instantiate a synthetic reference, which has no callee expression in HIR.
+    fn synthetic_std_function(&self, name: &str, callee_ty: Ty<'db>) -> R<KJson> {
+        let db = self.db();
+        let Some(def) = self
+            .w
+            .driver
+            .functions
+            .keys()
+            .copied()
+            .find(|def| is_canonical_std_def_named(db, *def, name))
+        else {
+            return refuse(format!("std's function {name}, not reachable"));
+        };
+        let Some(scheme) = module_id_for_source_file(db, def.file(db))
+            .and_then(|module| hir_ty::function_scheme(db, module, def))
+        else {
+            return refuse(format!("std's function {name}, without a type"));
+        };
+        let mut subst = TySubst::default();
+        if !subst.match_ty(db, scheme.body(db).ty(db), callee_ty) {
+            return refuse(format!(
+                "std's function {name} at a type that is not its own"
+            ));
+        }
+        let evidence = scheme
+            .body(db)
+            .preds(db)
+            .iter()
+            .filter(|pred| matches!(pred.kind(db), PredKind::InClass { .. }))
+            .map(|pred| self.evidence(&self.w.solve(self.env, subst.apply_pred(db, *pred))?))
+            .collect::<R<Vec<_>>>()?;
+        self.w
+            .instantiated_function(def, scheme, &subst.specialization_args(), evidence)
+    }
+
     /// The place `base[index]` stands for when `base` is a collection in
     /// storage: std's `lidx(base, index)`, the `LValueIdxAccess` of the
     /// collection. For a mapping the compiled code computes the same slot
@@ -1940,25 +1997,10 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         let index_ty = self.sem_ty(body, *index)?;
         let index = self.expr(body, *index)?;
         let callee_ty = Ty::function(db, vec![collection_ty, index_ty], place_ty);
-        let (lidx, preds) = self.w.std_function_preds("lidx", callee_ty)?;
-        let evidence = preds
-            .into_iter()
-            .map(|pred| self.evidence(&self.w.solve(self.env, pred)?))
-            .collect::<R<Vec<_>>>()?;
         let place = node(
             "call",
             vec![
-                (
-                    "callee",
-                    node(
-                        "fn",
-                        vec![
-                            ("name", s(self.w.def_name(lidx))),
-                            ("evidence", a(evidence)),
-                            ("ty", self.w.ty(callee_ty)?),
-                        ],
-                    ),
-                ),
+                ("callee", self.synthetic_std_function("lidx", callee_ty)?),
                 ("args", a(vec![collection, index])),
                 ("ty", self.w.ty(place_ty)?),
             ],
@@ -2097,7 +2139,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
             Some(hir_nameres::Resolution::Def {
                 def,
                 kind: hir_nameres::DefResolutionKind::Function,
-            }) => self.function_ref(def, &found, callee_ty)?,
+            }) => self.function_ref(body, callee, def, &found)?,
             Some(hir_nameres::Resolution::Def {
                 def,
                 kind: hir_nameres::DefResolutionKind::Adt,

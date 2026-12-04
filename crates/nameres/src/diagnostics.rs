@@ -327,6 +327,22 @@ fn module_list_display<'db>(db: &'db dyn Db, modules: &[ModuleId<'db>]) -> Strin
 )]
 pub fn module_diagnostics<'db>(db: &'db dyn Db, module: ModuleId<'db>) -> Vec<AnyDiagnostic> {
     record_module_field(db, module);
+    collect_module_diagnostics(db, module, !matches!(module.library(db), LibraryId::Std))
+}
+
+/// Check local names and bodies even for a library normally trusted on import.
+pub fn module_diagnostics_with_bodies<'db>(
+    db: &'db dyn Db,
+    module: ModuleId<'db>,
+) -> Vec<AnyDiagnostic> {
+    collect_module_diagnostics(db, module, true)
+}
+
+fn collect_module_diagnostics<'db>(
+    db: &'db dyn Db,
+    module: ModuleId<'db>,
+    check_bodies: bool,
+) -> Vec<AnyDiagnostic> {
     let Some(file) = db.module_file(module) else {
         return Vec::new();
     };
@@ -351,7 +367,7 @@ pub fn module_diagnostics<'db>(db: &'db dyn Db, module: ModuleId<'db>) -> Vec<An
             .map(|diagnostic| AnyDiagnostic::Module(diagnostic.lower(db))),
     );
 
-    if !matches!(module.library(db), LibraryId::Std) {
+    if check_bodies {
         let hir_module = parse_file_to_hir(db, file).module(db);
         if let Some(item_scope) = env.item_scope.clone() {
             diagnostics.extend(

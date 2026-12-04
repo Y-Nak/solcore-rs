@@ -29,6 +29,8 @@ pub(super) struct InferCtx<'db> {
     pub(super) return_display_stack: Vec<Option<String>>,
     pub(super) expected_expr_displays: FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), String>,
     pub(super) expr_tys: Vec<(FuncBody<'db>, Id<Expr<'db>>, InferTy<'db>)>,
+    pub(super) function_instantiations:
+        Vec<(FuncBody<'db>, Id<Expr<'db>>, DefId<'db>, Vec<InferTy<'db>>)>,
     pub(super) pat_tys: Vec<(FuncBody<'db>, Id<Pat<'db>>, InferTy<'db>)>,
     pub(super) inferred_expr_resolutions: Vec<hir_nameres::BodyExprResolution<'db>>,
     pub(super) inferred_pat_resolutions: Vec<hir_nameres::BodyPatResolution<'db>>,
@@ -107,6 +109,7 @@ impl<'db> InferCtx<'db> {
             return_display_stack: vec![ctx.ret_display],
             expected_expr_displays: FxHashMap::default(),
             expr_tys: Vec::new(),
+            function_instantiations: Vec::new(),
             pat_tys: Vec::new(),
             inferred_expr_resolutions: Vec::new(),
             inferred_pat_resolutions: Vec::new(),
@@ -175,6 +178,19 @@ impl<'db> InferCtx<'db> {
                     }),
             })
             .collect();
+        let function_instantiations = self
+            .function_instantiations
+            .into_iter()
+            .map(|(body, expr, function, args)| FunctionInstantiation {
+                body,
+                expr,
+                function,
+                type_args: args
+                    .into_iter()
+                    .map(|ty| self.engine.ground_ty(ty))
+                    .collect(),
+            })
+            .collect();
         let pat_tys = self
             .pat_tys
             .into_iter()
@@ -231,6 +247,7 @@ impl<'db> InferCtx<'db> {
         let mut result = InferenceResult {
             root_scheme,
             expr_tys,
+            function_instantiations,
             closure_tys,
             pat_tys,
             inferred_expr_resolutions: self.inferred_expr_resolutions,

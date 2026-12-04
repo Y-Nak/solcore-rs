@@ -146,6 +146,7 @@ pub(crate) fn run_compiler() {
         std::iter::once(main_root.as_path())
             .chain(std::iter::once(std_root.as_path()))
             .chain(external_roots.values().map(|path| path.as_path())),
+        |_, _| {},
     ));
 
     if let Err(message) = load_reachable_modules(&mut db, entry_key.clone()) {
@@ -164,7 +165,7 @@ pub(crate) fn run_compiler() {
     }
     if !has_errors {
         if let Some(build) = proof_build {
-            match build.run(k_documents(&db, entry_file)) {
+            match k_documents(&db, entry_file, &args).and_then(|docs| build.run(docs)) {
                 Ok(code) => std::process::exit(code),
                 Err(message) => {
                     eprintln!("{message}");

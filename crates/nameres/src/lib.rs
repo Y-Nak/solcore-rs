@@ -65,7 +65,8 @@ pub use auto_import::{
     auto_import_module_candidates, source_import_path,
 };
 pub use diagnostics::{
-    ModuleDiagnostic, body_diagnostics, module_diagnostics, reachable_diagnostics,
+    ModuleDiagnostic, body_diagnostics, module_diagnostics, module_diagnostics_with_bodies,
+    reachable_diagnostics,
 };
 use diagnostics::{
     ambiguous_import_diag, conflicting_unqualified_name_diag, duplicate_export_item_diag,

@@ -191,6 +191,22 @@ fn checked_index(value: &Value, len: usize, kind: &str, at: &str) -> usize {
     index as usize
 }
 
+// Substitute simultaneously: variables in a replacement belong to the caller.
+fn substitute(ty: &Value, args: &[Value]) -> Value {
+    match ty {
+        Value::Object(obj) if obj.contains_key("var") => args[number(&ty["var"]) as usize].clone(),
+        Value::Object(obj) => Value::Object(
+            obj.iter()
+                .map(|(key, value)| (key.clone(), substitute(value, args)))
+                .collect(),
+        ),
+        Value::Array(values) => {
+            Value::Array(values.iter().map(|ty| substitute(ty, args)).collect())
+        }
+        value => value.clone(),
+    }
+}
+
 #[derive(Default)]
 struct Names<T> {
     bound: BTreeSet<T>,
@@ -361,6 +377,24 @@ impl<'a> DefinitionCheck<'a> {
                     self.name,
                 );
                 self.check_count(&node["evidence"], &function["preds"], "function evidence");
+                self.check_count(
+                    &node["tyArgs"],
+                    &function["typeParams"],
+                    "function type arguments",
+                );
+                let args = items(&node["tyArgs"]);
+                let params: Vec<_> = items(&function["params"])
+                    .iter()
+                    .map(|param| substitute(&param["ty"], args))
+                    .collect();
+                let ret = substitute(&function["ret"], args);
+                assert_eq!(
+                    node["ty"],
+                    serde_json::json!({"fn": {"params": params, "ret": ret}}),
+                    "{}: instantiated type of {}",
+                    self.name,
+                    node["name"],
+                );
                 for evidence in items(&node["evidence"]) {
                     self.evidence(evidence);
                 }

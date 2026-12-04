@@ -283,6 +283,8 @@ impl<'db> InferCtx<'db> {
                 def,
                 kind: hir_nameres::DefResolutionKind::Function,
             } => self.instantiate_function(
+                body,
+                expr,
                 def,
                 source.unwrap_or(ObligationSource::FunctionValue {
                     body,
@@ -403,11 +405,21 @@ impl<'db> InferCtx<'db> {
 
     fn instantiate_function(
         &mut self,
+        body: FuncBody<'db>,
+        expr: Id<Expr<'db>>,
         def: DefId<'db>,
         source: ObligationSource<'db>,
     ) -> InferTy<'db> {
         if let Some(scheme) = self.lookup_function_scheme(def) {
-            let instantiated = self.engine.instantiate_scheme_with_source(scheme, source);
+            let mut instantiated = self.engine.instantiate_scheme_with_source(scheme, source);
+            if !instantiated.type_args.is_empty() {
+                self.function_instantiations.push((
+                    body,
+                    expr,
+                    def,
+                    std::mem::take(&mut instantiated.type_args),
+                ));
+            }
             self.accept_instantiated(instantiated)
         } else {
             self.engine.fresh_var()

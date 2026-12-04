@@ -616,6 +616,11 @@ pub fn module_typeck_diagnostics<'db>(
     if matches!(module.library(db), LibraryId::Std) {
         return Vec::new();
     }
+    check_module_types(db, module)
+}
+
+/// Type check one module, including a std module normally trusted on import.
+pub fn check_module_types<'db>(db: &'db dyn Db, module: ModuleId<'db>) -> Vec<AnyDiagnostic> {
     let Some(file) = db.module_file(module) else {
         return Vec::new();
     };

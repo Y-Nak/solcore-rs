@@ -26,6 +26,13 @@ fn prove_refreshes_generated_files_without_rewriting_unchanged_files() {
     // Start in a subdirectory and use the driver's default std resolution.
     let output = run(prove(&proofs).arg("--no-build"));
     assert_success(&output);
+    assert_eq!(
+        stderr(&output)
+            .lines()
+            .filter(|line| line.contains("tolerated"))
+            .collect::<Vec<_>>(),
+        ["k: tolerated 30 std diagnostics (SC0246) in std.unchecked.signed"],
+    );
     assert!(stderr(&output).contains("4 files written"));
     assert_names(&generated, &["Sol"]);
     assert_names(
@@ -114,6 +121,7 @@ dir = 'unused/../lean'
     let source = "pragma solcore;\nfunction f() returns (word) { return 1; }\n";
     fs::write(&entry, format!("{source}import @extra.util;\n")).unwrap();
     fs::create_dir_all(root.join("libs/extra")).unwrap();
+    fs::write(root.join("libs/extra/unreachable.sol"), "invalid").unwrap();
     fs::write(
         root.join("libs/extra/util.sol"),
         source.replace("f()", "g()"),
@@ -128,14 +136,26 @@ dir = 'unused/../lean'
     let sol = root.join("lean/.solcore/Sol");
     assert_names(
         &sol,
-        &["Extra.lean", "Main.lean", "extra.k.json", "main.k.json"],
+        &[
+            "Extra.lean",
+            "Main.lean",
+            "Std.lean",
+            "extra.k.json",
+            "main.k.json",
+            "std.k.json",
+        ],
     );
     check_loader(&sol, "extra", "Extra");
     check_loader(&sol, "main", "Main");
+    let std = check_loader(&sol, "std", "Std");
 
     fs::write(entry, source).unwrap();
     assert_success(&invoke());
-    assert_names(&sol, &["Main.lean", "main.k.json"]);
+    assert_names(
+        &sol,
+        &["Main.lean", "Std.lean", "main.k.json", "std.k.json"],
+    );
+    assert_eq!(check_loader(&sol, "std", "Std"), std);
 }
 
 #[test]

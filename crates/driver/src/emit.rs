@@ -1,14 +1,20 @@
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
 
-use hir::{diag::Diagnostic, input::SourceFile};
-use nameres::ModuleId;
+use hir::{
+    diag::{Diagnostic, DiagnosticCode, DiagnosticLevel},
+    input::SourceFile,
+};
+use nameres::{Db as _, LibraryId, ModuleId, ModuleTree, module_id_from_key, module_key_for_path};
 
 use crate::{
     args::{Args, EmitTarget},
     db::DriverDb,
+    diagnostics::render_diagnostics,
+    paths::{module_fs_snapshot_for_roots, source_file_for_path},
 };
 
 #[derive(Debug)]
@@ -41,7 +47,7 @@ pub(crate) fn maybe_emit_abi_outputs(
     Ok(())
 }
 
-/// Writes the K document of every library reachable from the entry file.
+/// Writes the complete std document and the reachable application libraries.
 pub(crate) fn maybe_emit_k_outputs(
     db: &DriverDb,
     entry_file: SourceFile,
@@ -50,7 +56,7 @@ pub(crate) fn maybe_emit_k_outputs(
     if !args.emit_k {
         return Ok(());
     }
-    for document in k_documents(db, entry_file) {
+    for document in k_documents(db, entry_file, args)? {
         let filename = format!("{}.k.json", document.library);
         write_output_file(
             &PathBuf::from(filename),
@@ -77,7 +83,11 @@ pub(crate) fn maybe_emit_k_outputs(
     Ok(())
 }
 
-pub(crate) fn k_documents(db: &DriverDb, entry_file: SourceFile) -> Vec<specialize::KDocument> {
+pub(crate) fn k_documents(
+    db: &DriverDb,
+    entry_file: SourceFile,
+    args: &Args,
+) -> Result<Vec<specialize::KDocument>, String> {
     use sha2::{Digest, Sha256};
 
     let module = parser::parse_file_to_hir(db, entry_file).module(db);
@@ -87,7 +97,82 @@ pub(crate) fn k_documents(db: &DriverDb, entry_file: SourceFile) -> Vec<speciali
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()
     };
-    specialize::k_documents(db, module, &sha256)
+    let std_db = load_k_std(db.module_tree().std_root(db))?;
+    let mut tolerated = BTreeMap::new();
+    let checked = check_k_std(&std_db, &mut tolerated);
+    if !tolerated.is_empty() {
+        let count: usize = tolerated.values().map(Vec::len).sum();
+        let modules = tolerated.keys().cloned().collect::<Vec<_>>().join(", ");
+        eprintln!(
+            "k: tolerated {count} std diagnostics ({}) in {modules}",
+            DiagnosticCode::TYPECK_ORPHAN_INSTANCE
+        );
+    }
+    checked.map_err(|(module, errors)| {
+        format!(
+            "cannot emit K for {module}:\n{}",
+            render_diagnostics(&std_db, &errors, args),
+        )
+    })?;
+    Ok(specialize::k_documents(db, module, &std_db, &sha256))
+}
+
+fn check_k_std(
+    db: &DriverDb,
+    tolerated: &mut BTreeMap<String, Vec<Diagnostic>>,
+) -> Result<(), (String, Vec<Diagnostic>)> {
+    for (key, &file) in db.module_file_snapshot().files(db) {
+        let id = module_id_from_key(db, key);
+        let (orphans, errors): (Vec<_>, Vec<_>) = nameres::module_diagnostics_with_bodies(db, id)
+            .into_iter()
+            .chain(hir_ty::infer::check_module_types(db, id))
+            .map(|diagnostic| diagnostic.lower(db))
+            .filter(|diagnostic| diagnostic.level == DiagnosticLevel::Error)
+            .partition(|diagnostic| {
+                key.library == LibraryId::Std
+                    && diagnostic.code.as_deref() == Some(DiagnosticCode::TYPECK_ORPHAN_INSTANCE)
+                    && diagnostic.primary_file(db) == Some(file)
+            });
+        if !orphans.is_empty() {
+            tolerated.insert(id.display(db).to_string(), orphans);
+        }
+        if !errors.is_empty() {
+            return Err((id.display(db).to_string(), errors));
+        }
+    }
+    Ok(())
+}
+
+/// A separate database keeps application definitions out of std inference,
+/// and keeps the extra std modules out of the application's frontend and backends.
+fn load_k_std(root: &Path) -> Result<DriverDb, String> {
+    let mut db = DriverDb::new();
+    db.module_tree = Some(ModuleTree::new(
+        &db,
+        PathBuf::new(),
+        root.to_owned(),
+        Default::default(),
+    ));
+    let mut error = None;
+    let snapshot = module_fs_snapshot_for_roots(&db, [root], |path, err| {
+        error.get_or_insert_with(|| format!("cannot enumerate std at `{}`: {err}", path.display()));
+    });
+    if let Some(error) = error {
+        return Err(error);
+    }
+    db.module_fs_snapshot = Some(snapshot);
+    let mut files = rustc_hash::FxHashMap::default();
+    for path in snapshot.existing_files(&db) {
+        let key = module_key_for_path(LibraryId::Std, root, path)
+            .ok_or_else(|| format!("invalid std module path `{}`", path.display()))?;
+        let source = fs::read_to_string(path)
+            .map_err(|err| format!("cannot read std module `{}`: {err}", path.display()))?;
+        let file = source_file_for_path(&db, path, source)?;
+        files.insert(key, file);
+    }
+    db.module_files = files;
+    db.sync_module_file_snapshot();
+    Ok(db)
 }
 
 fn format_abi_collection_error(error: compiler::AbiCollectionError) -> String {
@@ -201,5 +286,45 @@ fn emit_file_path(path: &Path, output_dir: Option<&Path>) -> PathBuf {
         output_dir.join(path)
     } else {
         path.to_path_buf()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tolerated_std_diagnostics_match_the_known_impls() {
+        std::thread::Builder::new()
+            .stack_size(crate::COMPILER_STACK_SIZE)
+            .spawn(|| {
+                let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std").canonicalize().unwrap();
+                let db = load_k_std(&root).unwrap();
+                let mut tolerated = BTreeMap::new();
+                check_k_std(&db, &mut tolerated).unwrap();
+
+                let mut actual = Vec::new();
+                for (module, diagnostics) in tolerated {
+                    for diagnostic in diagnostics {
+                        assert_eq!(diagnostic.code.as_deref(), Some("SC0246"));
+                        actual.push((module.clone(), diagnostic.message));
+                    }
+                }
+                let mut expected = Vec::new();
+                for width in [8, 16, 32, 64, 128, 256] {
+                    for op in ["Add", "Sub", "Mul", "Div", "Mod"] {
+                        expected.push((
+                            "std.unchecked.signed".to_owned(),
+                            format!("impl `int{width}: Unchecked{op}` must be defined next to its trait or its type"),
+                        ));
+                    }
+                }
+                actual.sort();
+                expected.sort();
+                assert_eq!(actual, expected);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

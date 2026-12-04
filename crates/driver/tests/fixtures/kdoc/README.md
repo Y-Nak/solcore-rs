@@ -1,7 +1,7 @@
 # K document golden files
 
 `ownable.k.json` and `128minierc20.k.json` are the respective `main.k.json`
-outputs. Both entry files reach the same `std.k.json`, so they share one copy.
+outputs. Every entry shares the same complete `std.k.json`.
 The CLI tests compare the files byte for byte.
 
 Run these commands from the repository root to regenerate the files.
