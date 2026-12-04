@@ -1,5 +1,14 @@
-name = "MiniERC20Proofs"
-defaultTargets = ["Main"]
+name = "ExampleProofs"
+defaultTargets = ["Main", "Sol"]
+
+[[require]]
+name = "solcore-lean"
+path = "../../solcore-lean"
 
 [[lean_lib]]
 name = "Main"
+
+[[lean_lib]]
+name = "Sol"
+srcDir = ".solcore"
+globs = ["Sol.+"]

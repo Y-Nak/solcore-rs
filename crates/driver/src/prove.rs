@@ -7,6 +7,8 @@ use std::{
     process::{Command, ExitStatus},
 };
 
+use serde_json::{Value, value::RawValue};
+
 use crate::{
     args::{Args, ProveArgs},
     manifest::Manifest,
@@ -129,19 +131,60 @@ fn is_lean_id_rest(ch: char) -> bool {
         || matches!(ch as u32, 0x2080..=0x2089 | 0x2090..=0x209c | 0x1d62..=0x1d6a | 0x2c7c)
 }
 
+fn lean_loader(doc: &specialize::KDocument, json: &str, segment: &str) -> io::Result<String> {
+    // Read the dependency metadata without deserializing the program trees.
+    let header: BTreeMap<&str, &RawValue> = serde_json::from_str(&doc.text)?;
+    let depends = header.get("depends").ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{json} has no `depends` field"),
+        )
+    })?;
+    let dependencies: Vec<Value> = serde_json::from_str(depends.get())?;
+    let mut loader = String::from("import Solcore.Prove.Project.Load\n");
+    let dependency = match dependencies.as_slice() {
+        [] => None,
+        [dependency] => Some(dependency["library"].as_str().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{json} has an invalid dependency name"),
+            )
+        })?),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{json} has {} dependencies, but the Lean loader takes at most one dependency",
+                    dependencies.len()
+                ),
+            ));
+        }
+    };
+    if doc.library == "std" {
+        loader.push_str(&format!(
+            "import Solcore.Prove.Std\n\nsolcore_check_std hash \"{}\"\n",
+            doc.hash
+        ));
+    } else {
+        if let Some(dependency) = dependency {
+            loader.push_str(&format!("import Sol.{}\n", module_segment(dependency)));
+        }
+        loader.push_str(&format!(
+            "\nsolcore_load_project Sol.{segment} from \"{json}\" hash \"{}\"\n",
+            doc.hash
+        ));
+    }
+    Ok(loader)
+}
+
 fn sync_generated_files(dir: &Path, documents: Vec<specialize::KDocument>) -> io::Result<usize> {
-    let files: Vec<_> = documents
-        .into_iter()
-        .flat_map(|doc| {
-            let segment = module_segment(&doc.library);
-            let json = format!("{}.k.json", doc.library);
-            let loader = format!(
-                "solcore_load Sol.{segment} from \"{json}\" hash \"{}\"\n",
-                doc.hash
-            );
-            [(json, doc.text), (format!("{segment}.lean"), loader)]
-        })
-        .collect();
+    let mut files = Vec::with_capacity(documents.len() * 2);
+    for doc in documents {
+        let segment = module_segment(&doc.library);
+        let json = format!("{}.k.json", doc.library);
+        let loader = lean_loader(&doc, &json, &segment)?;
+        files.extend([(json, doc.text), (format!("{segment}.lean"), loader)]);
+    }
     let expected: BTreeSet<_> = files.iter().map(|(file, _)| OsStr::new(file)).collect();
     let mut retained = BTreeSet::new();
 

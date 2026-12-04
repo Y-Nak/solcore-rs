@@ -13,6 +13,7 @@ const SOURCE: &str = include_str!("fixtures/prove/src/main.sol");
 const MANIFEST: &str = include_str!("fixtures/prove/solcore.toml");
 const PROOFS: &str = include_str!("fixtures/prove/proofs/Main.lean");
 const LAKEFILE: &str = include_str!("fixtures/prove/proofs/lakefile.toml");
+const LEAN_TOOLCHAIN: &str = include_str!("fixtures/prove/proofs/lean-toolchain");
 const STD_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../std");
 
 #[test]
@@ -32,8 +33,8 @@ fn prove_refreshes_generated_files_without_rewriting_unchanged_files() {
         &sol,
         &["Main.lean", "Std.lean", "main.k.json", "std.k.json"],
     );
-    let main = check_loader(&sol, "main", "Main");
-    let std = check_loader(&sol, "std", "Std");
+    let main = check_loader(&sol, "main", "Main", Some(("std", "Std")));
+    let std = check_loader(&sol, "std", "Std", None);
     assert_eq!(
         fs::read_to_string(sol.join("main.k.json")).unwrap(),
         include_str!("fixtures/kdoc/128minierc20.k.json"),
@@ -78,8 +79,11 @@ fn prove_refreshes_generated_files_without_rewriting_unchanged_files() {
     let output = run(prove(root).args(["--no-build", "--std-root", STD_ROOT]));
     assert_success(&output);
     assert!(stderr(&output).contains("2 files written"));
-    assert_ne!(check_loader(&sol, "main", "Main"), main);
-    assert_eq!(check_loader(&sol, "std", "Std"), std);
+    assert_ne!(
+        check_loader(&sol, "main", "Main", Some(("std", "Std"))),
+        main
+    );
+    assert_eq!(check_loader(&sol, "std", "Std", None), std);
     for file in [&files[1], &files[3]] {
         assert_eq!(fs::metadata(file).unwrap().modified().unwrap(), old_time);
     }
@@ -91,6 +95,26 @@ fn prove_refreshes_generated_files_without_rewriting_unchanged_files() {
         fs::read_to_string(proofs.join("lakefile.toml")).unwrap(),
         LAKEFILE
     );
+    assert_eq!(
+        fs::read_to_string(proofs.join("lean-toolchain")).unwrap(),
+        LEAN_TOOLCHAIN
+    );
+}
+
+#[test]
+fn prove_omits_the_dependency_import_when_the_document_has_none() {
+    let project = project();
+    let root = project.path();
+    fs::write(
+        root.join("src/main.sol"),
+        "pragma solcore;\nfunction identity(x: word) returns (word) { return x; }\n",
+    )
+    .unwrap();
+
+    assert_success(&run(prove(root).arg("--no-build")));
+    let sol = root.join("proofs/.solcore/Sol");
+    check_loader(&sol, "main", "Main", None);
+    check_loader(&sol, "std", "Std", None);
 }
 
 #[test]
@@ -112,12 +136,16 @@ dir = 'unused/../lean'
     .unwrap();
     let entry = root.join("src/entry.sol");
     let source = "pragma solcore;\nfunction f() returns (word) { return 1; }\n";
-    fs::write(&entry, format!("{source}import @extra.util;\n")).unwrap();
+    fs::write(
+        &entry,
+        "pragma solcore;\nimport { g } from @extra.util;\nfunction f() returns (word) { return g(); }\n",
+    )
+    .unwrap();
     fs::create_dir_all(root.join("libs/extra")).unwrap();
     fs::write(root.join("libs/extra/unreachable.sol"), "invalid").unwrap();
     fs::write(
         root.join("libs/extra/util.sol"),
-        source.replace("f()", "g()"),
+        "pragma solcore;\nexport { g };\nfunction g() returns (word) { return 1; }\n",
     )
     .unwrap();
 
@@ -138,9 +166,9 @@ dir = 'unused/../lean'
             "std.k.json",
         ],
     );
-    check_loader(&sol, "extra", "Extra");
-    check_loader(&sol, "main", "Main");
-    let std = check_loader(&sol, "std", "Std");
+    check_loader(&sol, "extra", "Extra", None);
+    check_loader(&sol, "main", "Main", Some(("extra", "Extra")));
+    let std = check_loader(&sol, "std", "Std", None);
 
     fs::write(entry, source).unwrap();
     assert_success(&invoke());
@@ -148,7 +176,45 @@ dir = 'unused/../lean'
         &sol,
         &["Main.lean", "Std.lean", "main.k.json", "std.k.json"],
     );
-    assert_eq!(check_loader(&sol, "std", "Std"), std);
+    assert_eq!(check_loader(&sol, "std", "Std", None), std);
+}
+
+#[test]
+fn prove_rejects_a_document_with_two_dependencies_before_writing_files() {
+    let project = project();
+    let root = project.path();
+    fs::write(
+        root.join("solcore.toml"),
+        format!("{MANIFEST}\n[libraries]\nextra = 'libs/extra'\n"),
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("libs/extra")).unwrap();
+    fs::write(
+        root.join("libs/extra/util.sol"),
+        "pragma solcore;\nexport { g };\nfunction g() returns (word) { return 1; }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.sol"),
+        "\
+pragma solcore;
+import * from std;
+import { g } from @extra.util;
+function f() returns (uint256) { return uint256(g()); }
+",
+    )
+    .unwrap();
+
+    let output = run(prove(root).arg("--no-build"));
+    assert_eq!(output.status.code(), Some(1));
+    let error = stderr(&output);
+    assert!(
+        error.contains(
+            "main.k.json has 2 dependencies, but the Lean loader takes at most one dependency"
+        ),
+        "{error}"
+    );
+    assert!(!root.join("proofs/.solcore").exists());
 }
 
 #[test]
@@ -212,7 +278,12 @@ fn prove_reports_missing_lakefile_and_lake_after_generation() {
     let output = run(prove(root).env("PATH", &bin));
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("no lakefile found"));
-    check_loader(&proofs.join(".solcore/Sol"), "main", "Main");
+    check_loader(
+        &proofs.join(".solcore/Sol"),
+        "main",
+        "Main",
+        Some(("std", "Std")),
+    );
 
     fs::write(proofs.join("lakefile.toml"), LAKEFILE).unwrap();
     let output = run(prove(root).env("PATH", &bin));
@@ -282,6 +353,7 @@ fn project() -> TempDir {
     fs::write(root.join("solcore.toml"), MANIFEST).unwrap();
     fs::write(root.join("proofs/Main.lean"), PROOFS).unwrap();
     fs::write(root.join("proofs/lakefile.toml"), LAKEFILE).unwrap();
+    fs::write(root.join("proofs/lean-toolchain"), LEAN_TOOLCHAIN).unwrap();
     project
 }
 
@@ -322,15 +394,35 @@ fn assert_names(dir: &Path, expected: &[&str]) {
     assert_eq!(files, expected.iter().map(PathBuf::from).collect());
 }
 
-fn check_loader(sol: &Path, library: &str, segment: &str) -> String {
+fn check_loader(
+    sol: &Path,
+    library: &str,
+    segment: &str,
+    dependency: Option<(&str, &str)>,
+) -> String {
     let json = format!("{library}.k.json");
     let doc: Value = serde_json::from_slice(&fs::read(sol.join(&json)).unwrap()).unwrap();
     assert_eq!(doc["library"], library);
     let hash = doc["hash"].as_str().unwrap();
     let loader = fs::read_to_string(sol.join(format!("{segment}.lean"))).unwrap();
-    assert_eq!(
-        loader,
-        format!("solcore_load Sol.{segment} from \"{json}\" hash \"{hash}\"\n")
-    );
+    let dependencies: Vec<_> = doc["depends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|dep| dep["library"].as_str().unwrap())
+        .collect();
+    assert_eq!(dependencies, dependency.map(|(name, _)| name).as_slice());
+    let expected = if library == "std" {
+        format!(
+            "import Solcore.Prove.Project.Load\nimport Solcore.Prove.Std\n\nsolcore_check_std hash \"{hash}\"\n"
+        )
+    } else {
+        let import =
+            dependency.map_or_else(String::new, |(_, module)| format!("import Sol.{module}\n"));
+        format!(
+            "import Solcore.Prove.Project.Load\n{import}\nsolcore_load_project Sol.{segment} from \"{json}\" hash \"{hash}\"\n"
+        )
+    };
+    assert_eq!(loader, expected, "{segment}.lean");
     loader
 }
