@@ -4,17 +4,19 @@ use hir::diag::DiagnosticLevel;
 use nameres::{LibraryId, ModuleTree, module_id_from_key, module_key_for_path};
 
 use crate::{
-    args::{ParsedArgs, help_text, parse_args, usage_text},
+    args::{ParsedArgs, help_text, parse_args, prove_help_text, usage_text},
     db::DriverDb,
     diagnostics::{apply_warning_policy, render_diagnostics},
     emit::{
-        BackendFailure, maybe_emit_abi_outputs, maybe_emit_backend_outputs, maybe_emit_k_outputs,
+        BackendFailure, k_documents, maybe_emit_abi_outputs, maybe_emit_backend_outputs,
+        maybe_emit_k_outputs,
     },
     modules::load_reachable_modules,
     paths::{
         absolutize, module_fs_snapshot_for_roots, resolve_main_root, resolve_std_root,
         source_file_for_path,
     },
+    prove::ProofBuild,
     trace::init_tracing,
 };
 
@@ -24,8 +26,17 @@ pub(crate) fn run_compiler() {
         .next()
         .unwrap_or_else(|| OsString::from("solcore-driver"));
     let program = program.to_string_lossy();
-    let args = match parse_args(raw_args.collect()) {
-        Ok(ParsedArgs::Run(args)) => *args,
+    let raw_args = raw_args.collect::<Vec<_>>();
+    let is_prove = raw_args.first().is_some_and(|arg| arg == "prove");
+    let (args, proof_build) = match parse_args(raw_args) {
+        Ok(ParsedArgs::Run(args)) => (*args, None),
+        Ok(ParsedArgs::Prove(options)) => match ProofBuild::configure(options) {
+            Ok((args, proof_build)) => (args, Some(proof_build)),
+            Err(message) => {
+                eprintln!("{message}");
+                std::process::exit(1);
+            }
+        },
         Ok(ParsedArgs::StandardJson) => {
             crate::standard_json::run();
             return;
@@ -34,13 +45,23 @@ pub(crate) fn run_compiler() {
             print!("{}", help_text(program.as_ref()));
             return;
         }
+        Ok(ParsedArgs::ProveHelp) => {
+            print!("{}", prove_help_text(program.as_ref()));
+            return;
+        }
         Ok(ParsedArgs::Version) => {
             println!("solcore {}", env!("CARGO_PKG_VERSION"));
             return;
         }
         Err(message) => {
             eprintln!("{message}");
-            eprintln!("{}", usage_text(program.as_ref()));
+            if is_prove {
+                eprintln!(
+                    "usage: {program} prove [OPTIONS]\ntry `{program} prove --help` for more information"
+                );
+            } else {
+                eprintln!("{}", usage_text(program.as_ref()));
+            }
             std::process::exit(2);
         }
     };
@@ -142,6 +163,15 @@ pub(crate) fn run_compiler() {
         eprint!("{}", render_diagnostics(&db, &diagnostics, &args));
     }
     if !has_errors {
+        if let Some(build) = proof_build {
+            match build.run(k_documents(&db, entry_file)) {
+                Ok(code) => std::process::exit(code),
+                Err(message) => {
+                    eprintln!("{message}");
+                    std::process::exit(1);
+                }
+            }
+        }
         match maybe_emit_abi_outputs(&db, entry, &args) {
             Ok(()) => {}
             Err(message) => {

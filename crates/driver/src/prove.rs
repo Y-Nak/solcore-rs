@@ -1,0 +1,231 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsStr,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus},
+};
+
+use crate::{
+    args::{Args, ProveArgs},
+    manifest::Manifest,
+};
+
+pub(crate) struct ProofBuild {
+    dir: PathBuf,
+    no_build: bool,
+}
+
+impl ProofBuild {
+    pub(crate) fn configure(options: ProveArgs) -> Result<(Args, Self), String> {
+        let manifest = Manifest::load(options.manifest_path.as_deref())?;
+        validate_library_names(manifest.libraries.iter().map(|(name, _)| name.as_str()))?;
+        let args = Args::for_prove(manifest.entry, options.std_root, manifest.libraries)?;
+        let build = Self {
+            dir: manifest.proof_dir,
+            no_build: options.no_build,
+        };
+        Ok((args, build))
+    }
+
+    pub(crate) fn run(&self, documents: Vec<specialize::KDocument>) -> Result<i32, String> {
+        let generated_dir = self.dir.join(".solcore");
+        let written = sync_generated_files(&generated_dir, documents).map_err(|err| {
+            format!(
+                "failed to update generated proofs in `{}`: {err}",
+                generated_dir.display()
+            )
+        })?;
+        eprintln!("solcore prove: {written} files written");
+        if self.no_build {
+            return Ok(0);
+        }
+        self.lake_build()
+    }
+
+    fn lake_build(&self) -> Result<i32, String> {
+        if !["lakefile.toml", "lakefile.lean"]
+            .iter()
+            .any(|file| self.dir.join(file).is_file())
+        {
+            return Err(format!(
+                "no lakefile found in `{}` (expected lakefile.toml or lakefile.lean)",
+                self.dir.display()
+            ));
+        }
+        let status = Command::new("lake")
+            .arg("build")
+            .current_dir(&self.dir)
+            .status();
+        match status {
+            Ok(status) => Ok(exit_code(status)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                Err("could not find `lake` on PATH".to_owned())
+            }
+            Err(err) => Err(format!(
+                "failed to run `lake build` in `{}`: {err}",
+                self.dir.display()
+            )),
+        }
+    }
+}
+
+fn exit_code(status: ExitStatus) -> i32 {
+    if let Some(code) = status.code() {
+        return code;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return 128 + signal;
+        }
+    }
+    1
+}
+
+fn module_segment(library: &str) -> String {
+    let mut chars = library.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+fn validate_library_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<(), String> {
+    let mut modules = BTreeMap::new();
+    for library in ["main", "std"].into_iter().chain(names) {
+        let name = module_segment(library);
+        let mut chars = name.chars();
+        if !chars.next().is_some_and(is_lean_id_first) || !chars.all(is_lean_id_rest) {
+            return Err(format!(
+                "library name `{library}` does not give a Lean identifier"
+            ));
+        }
+        if let Some(other) = modules.insert(name.clone(), library) {
+            return Err(format!(
+                "libraries `{other}` and `{library}` both map to Lean module `Sol.{name}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
+// Lean's unescaped identifier characters, from Init.Meta.Defs (isIdFirst and isIdRest).
+fn is_lean_id_first(ch: char) -> bool {
+    ch.is_ascii_alphabetic()
+        || ch == '_'
+        || matches!(ch as u32,
+        0x3b1..=0x3ba | 0x3bc..=0x3c9 | 0x391..=0x39f | 0x3a1..=0x3a2 | 0x3a4..=0x3a9
+        | 0x3ca..=0x3fb | 0x1f00..=0x1ffe | 0x2100..=0x214f | 0x1d49c..=0x1d59f
+        | 0xc0..=0xd6 | 0xd8..=0xf6 | 0xf8..=0xff | 0x100..=0x17f)
+}
+
+fn is_lean_id_rest(ch: char) -> bool {
+    is_lean_id_first(ch)
+        || ch.is_ascii_digit()
+        || matches!(ch, '\'' | '!' | '?')
+        || matches!(ch as u32, 0x2080..=0x2089 | 0x2090..=0x209c | 0x1d62..=0x1d6a | 0x2c7c)
+}
+
+fn sync_generated_files(dir: &Path, documents: Vec<specialize::KDocument>) -> io::Result<usize> {
+    let files: Vec<_> = documents
+        .into_iter()
+        .flat_map(|doc| {
+            let segment = module_segment(&doc.library);
+            let json = format!("{}.k.json", doc.library);
+            let loader = format!(
+                "solcore_load Sol.{segment} from \"{json}\" hash \"{}\"\n",
+                doc.hash
+            );
+            [(json, doc.text), (format!("{segment}.lean"), loader)]
+        })
+        .collect();
+    let expected: BTreeSet<_> = files.iter().map(|(file, _)| OsStr::new(file)).collect();
+    let mut retained = BTreeSet::new();
+
+    fs::create_dir_all(dir.parent().expect("generated directory has a parent"))?;
+    ensure_generated_dir(dir)?;
+    prune(dir, |name, kind| name == "Sol" && kind.is_dir())?;
+    let sol = dir.join("Sol");
+    ensure_generated_dir(&sol)?;
+    prune(&sol, |name, kind| {
+        let keep = kind.is_file() && expected.contains(name);
+        if keep {
+            retained.insert(name.to_os_string());
+        }
+        keep
+    })?;
+
+    let mut written = 0;
+    for (file, content) in &files {
+        let file = OsStr::new(file);
+        let path = sol.join(file);
+        let changed = match fs::read(&path) {
+            Ok(bytes) => {
+                // A case-insensitive filesystem can identify distinct library names as one file.
+                if !retained.contains(file)
+                    && !fs::read_dir(&sol)?
+                        .any(|entry| entry.is_ok_and(|entry| entry.file_name() == file))
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        format!("`{}` aliases another generated file", path.display()),
+                    ));
+                }
+                bytes != content.as_bytes()
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => true,
+            Err(err) => return Err(err),
+        };
+        if changed {
+            let mut temp = tempfile::NamedTempFile::new_in(&sol)?;
+            temp.write_all(content.as_bytes())?;
+            temp.persist(&path)?;
+            written += 1;
+        }
+    }
+    Ok(written)
+}
+
+fn ensure_generated_dir(dir: &Path) -> io::Result<()> {
+    match fs::create_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            if fs::symlink_metadata(dir)?.is_dir() {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("expected a generated directory at `{}`", dir.display()),
+                ))
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn prune(dir: &Path, mut keep: impl FnMut(&OsStr, fs::FileType) -> bool) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if keep(&entry.file_name(), kind) {
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileTypeExt;
+            if kind.is_symlink_dir() {
+                fs::remove_dir(entry.path())?;
+                continue;
+            }
+        }
+        if kind.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,323 @@
+use std::{
+    collections::BTreeSet,
+    fs::{self, File, FileTimes},
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    time::{Duration, SystemTime},
+};
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+const SOURCE: &str = include_str!("fixtures/prove/src/main.sol");
+const MANIFEST: &str = include_str!("fixtures/prove/solcore.toml");
+const PROOFS: &str = include_str!("fixtures/prove/proofs/Main.lean");
+const LAKEFILE: &str = include_str!("fixtures/prove/proofs/lakefile.toml");
+const STD_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../std");
+
+#[test]
+fn prove_refreshes_generated_files_without_rewriting_unchanged_files() {
+    let project = project();
+    let root = project.path();
+    let proofs = root.join("proofs");
+    let generated = proofs.join(".solcore");
+    let sol = generated.join("Sol");
+
+    // Start in a subdirectory and use the driver's default std resolution.
+    let output = run(prove(&proofs).arg("--no-build"));
+    assert_success(&output);
+    assert!(stderr(&output).contains("4 files written"));
+    assert_names(&generated, &["Sol"]);
+    assert_names(
+        &sol,
+        &["Main.lean", "Std.lean", "main.k.json", "std.k.json"],
+    );
+    let main = check_loader(&sol, "main", "Main");
+    let std = check_loader(&sol, "std", "Std");
+    assert_eq!(
+        fs::read_to_string(sol.join("main.k.json")).unwrap(),
+        include_str!("fixtures/kdoc/128minierc20.k.json"),
+    );
+    assert_eq!(
+        fs::read_to_string(sol.join("std.k.json")).unwrap(),
+        include_str!("fixtures/kdoc/std.k.json"),
+    );
+
+    let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let files = ["Main.lean", "Std.lean", "main.k.json", "std.k.json"].map(|name| sol.join(name));
+    for file in &files {
+        File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(old_time))
+            .unwrap();
+    }
+    fs::write(generated.join("stale.k.json"), "old").unwrap();
+    fs::write(sol.join("Stale.lean"), "old").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&proofs, generated.join("stale-link")).unwrap();
+
+    let output = run(prove(root).arg("--no-build"));
+    assert_success(&output);
+    assert!(stderr(&output).contains("0 files written"));
+    for file in &files {
+        assert_eq!(fs::metadata(file).unwrap().modified().unwrap(), old_time);
+    }
+    assert_names(&generated, &["Sol"]);
+    assert_names(
+        &sol,
+        &["Main.lean", "Std.lean", "main.k.json", "std.k.json"],
+    );
+
+    fs::write(
+        root.join("src/main.sol"),
+        SOURCE.replace("uint256(42)", "uint256(43)"),
+    )
+    .unwrap();
+    let output = run(prove(root).args(["--no-build", "--std-root", STD_ROOT]));
+    assert_success(&output);
+    assert!(stderr(&output).contains("2 files written"));
+    assert_ne!(check_loader(&sol, "main", "Main"), main);
+    assert_eq!(check_loader(&sol, "std", "Std"), std);
+    for file in [&files[1], &files[3]] {
+        assert_eq!(fs::metadata(file).unwrap().modified().unwrap(), old_time);
+    }
+    assert_eq!(
+        fs::read_to_string(proofs.join("Main.lean")).unwrap(),
+        PROOFS
+    );
+    assert_eq!(
+        fs::read_to_string(proofs.join("lakefile.toml")).unwrap(),
+        LAKEFILE
+    );
+}
+
+#[test]
+fn explicit_manifest_resolves_paths_and_prunes_unreachable_libraries() {
+    let project = project();
+    let root = project.path();
+    fs::write(
+        root.join("custom.toml"),
+        "\
+[package]
+name = 'custom'
+entry = 'src/entry.sol'
+[libraries]
+extra = 'libs/extra'
+[prove]
+dir = 'unused/../lean'
+",
+    )
+    .unwrap();
+    let entry = root.join("src/entry.sol");
+    let source = "pragma solcore;\nfunction f() returns (word) { return 1; }\n";
+    fs::write(&entry, format!("{source}import @extra.util;\n")).unwrap();
+    fs::create_dir_all(root.join("libs/extra")).unwrap();
+    fs::write(
+        root.join("libs/extra/util.sol"),
+        source.replace("f()", "g()"),
+    )
+    .unwrap();
+
+    let invoke =
+        || run(prove(&root.join("proofs")).args(["--manifest-path=../custom.toml", "--no-build"]));
+    assert_success(&invoke());
+    assert!(!root.join("proofs/.solcore").exists());
+    assert!(!root.join("unused").exists());
+    let sol = root.join("lean/.solcore/Sol");
+    assert_names(
+        &sol,
+        &["Extra.lean", "Main.lean", "extra.k.json", "main.k.json"],
+    );
+    check_loader(&sol, "extra", "Extra");
+    check_loader(&sol, "main", "Main");
+
+    fs::write(entry, source).unwrap();
+    assert_success(&invoke());
+    assert_names(&sol, &["Main.lean", "main.k.json"]);
+}
+
+#[test]
+fn prove_refuses_missing_or_invalid_manifests() {
+    let empty = tempfile::tempdir().unwrap();
+    let missing = run(prove(empty.path()).arg("--no-build"));
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(stderr(&missing).contains("could not find solcore.toml"));
+
+    let project = project();
+    let root = project.path();
+    for (config, diagnostic) in [
+        ("typo = 'src/main.sol'", "unknown key `package.typo`"),
+        ("[prove]\noutput = 'lean'", "unknown key `prove.output`"),
+        ("[typo]", "unknown key `typo`"),
+        (
+            "[libraries]\nbad-name = 'libs/bad'",
+            "library name `bad-name` does not give a Lean identifier",
+        ),
+        (
+            "[libraries]\nfoo = 'libs/one'\nFoo = 'libs/two'",
+            "both map to Lean module `Sol.Foo`",
+        ),
+        (
+            "[libraries]\nMain = 'libs/one'",
+            "both map to Lean module `Sol.Main`",
+        ),
+    ] {
+        fs::write(root.join("solcore.toml"), format!("{MANIFEST}\n{config}\n")).unwrap();
+        let output = run(prove(root).arg("--no-build"));
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stderr(&output).contains(diagnostic), "{}", stderr(&output));
+        assert!(!root.join("proofs/.solcore").exists());
+    }
+}
+
+#[test]
+fn prove_preserves_the_existing_frontend_diagnostic_and_writes_nothing_on_error() {
+    let project = project();
+    let root = project.path();
+    let entry = root.join("src/main.sol");
+    fs::write(&entry, "pragma solcore;\nfunction broken(\n").unwrap();
+    let proof = run(prove(root).arg("--no-build"));
+    let compiler = run(cli(root).args(["--emit-k", "src/main.sol"]));
+    assert_eq!(proof.status.code(), Some(1));
+    assert_eq!(proof.status, compiler.status);
+    assert!(!proof.stderr.is_empty());
+    assert_eq!(proof.stderr, compiler.stderr);
+    assert!(!root.join("proofs/.solcore").exists());
+}
+
+#[test]
+fn prove_reports_missing_lakefile_and_lake_after_generation() {
+    let project = project();
+    let root = project.path();
+    let proofs = root.join("proofs");
+    let bin = root.join("empty-bin");
+    fs::create_dir(&bin).unwrap();
+
+    fs::remove_file(proofs.join("lakefile.toml")).unwrap();
+    let output = run(prove(root).env("PATH", &bin));
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("no lakefile found"));
+    check_loader(&proofs.join(".solcore/Sol"), "main", "Main");
+
+    fs::write(proofs.join("lakefile.toml"), LAKEFILE).unwrap();
+    let output = run(prove(root).env("PATH", &bin));
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("could not find `lake` on PATH"));
+}
+
+#[cfg(unix)]
+#[test]
+fn prove_runs_lake_in_the_proofs_directory_and_forwards_output_and_status() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = project();
+    let root = project.path();
+    let bin = root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let lake = bin.join("lake");
+    for code in [0, 37] {
+        if code != 0 {
+            fs::remove_file(root.join("proofs/lakefile.toml")).unwrap();
+            fs::write(root.join("proofs/lakefile.lean"), "import Lake\n").unwrap();
+        }
+        fs::write(
+            &lake,
+            format!(
+                "\
+#!/bin/sh
+[ \"$#\" -eq 1 ] && [ \"$1\" = build ] || exit 90
+[ -f Main.lean ] && [ -f .solcore/Sol/Main.lean ] || exit 91
+echo 'lake stdout'
+echo 'lake stderr' >&2
+exit {code}
+"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&lake, fs::Permissions::from_mode(0o755)).unwrap();
+        let output = run(prove(root).env("PATH", &bin));
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert_eq!(output.stdout, b"lake stdout\n");
+        assert!(stderr(&output).ends_with("lake stderr\n"));
+    }
+}
+
+#[test]
+fn cli_help_documents_prove_and_emit_k() {
+    let project = project();
+    let general = run(cli(project.path()).arg("--help"));
+    assert_success(&general);
+    let help = String::from_utf8(general.stdout).unwrap();
+    assert!(help.contains("prove [OPTIONS]"));
+    assert!(help.contains("--emit-k"));
+    let subcommand = run(prove(project.path()).arg("--help"));
+    assert_success(&subcommand);
+    let help = String::from_utf8(subcommand.stdout).unwrap();
+    assert!(help.contains("--manifest-path"));
+    assert!(help.contains("--std-root"));
+    assert!(help.contains("--no-build"));
+}
+
+fn project() -> TempDir {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::create_dir(root.join("proofs")).unwrap();
+    fs::write(root.join("src/main.sol"), SOURCE).unwrap();
+    fs::write(root.join("solcore.toml"), MANIFEST).unwrap();
+    fs::write(root.join("proofs/Main.lean"), PROOFS).unwrap();
+    fs::write(root.join("proofs/lakefile.toml"), LAKEFILE).unwrap();
+    project
+}
+
+fn cli(dir: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_solcore"));
+    command.current_dir(dir).env_remove("SOLCORE_STD");
+    command
+}
+
+fn prove(dir: &Path) -> Command {
+    let mut command = cli(dir);
+    command.arg("prove");
+    command
+}
+
+fn run(command: &mut Command) -> Output {
+    command.output().expect("run solcore")
+}
+
+fn assert_success(output: &Output) {
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        output.status,
+        stderr(output)
+    );
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn assert_names(dir: &Path, expected: &[&str]) {
+    let files: BTreeSet<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| PathBuf::from(entry.unwrap().file_name()))
+        .collect();
+    assert_eq!(files, expected.iter().map(PathBuf::from).collect());
+}
+
+fn check_loader(sol: &Path, library: &str, segment: &str) -> String {
+    let json = format!("{library}.k.json");
+    let doc: Value = serde_json::from_slice(&fs::read(sol.join(&json)).unwrap()).unwrap();
+    assert_eq!(doc["library"], library);
+    let hash = doc["hash"].as_str().unwrap();
+    let loader = fs::read_to_string(sol.join(format!("{segment}.lean"))).unwrap();
+    assert_eq!(
+        loader,
+        format!("solcore_load Sol.{segment} from \"{json}\" hash \"{hash}\"\n")
+    );
+    loader
+}

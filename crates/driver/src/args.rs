@@ -8,9 +8,18 @@ const DEFAULT_DIAGNOSTIC_WIDTH: usize = 100;
 
 pub(crate) enum ParsedArgs {
     Run(Box<Args>),
+    Prove(ProveArgs),
     StandardJson,
     Help,
+    ProveHelp,
     Version,
+}
+
+#[derive(Default)]
+pub(crate) struct ProveArgs {
+    pub(crate) manifest_path: Option<PathBuf>,
+    pub(crate) std_root: Option<PathBuf>,
+    pub(crate) no_build: bool,
 }
 
 /// Parsed command-line arguments for a compiler run.
@@ -53,6 +62,36 @@ pub(crate) struct Args {
     pub(crate) specialize_options: specialize::SpecializeOptions,
 }
 
+impl Args {
+    pub(crate) fn for_prove(
+        input: PathBuf,
+        std_root: Option<PathBuf>,
+        external_roots: Vec<(String, PathBuf)>,
+    ) -> Result<Self, String> {
+        validate_input(&input)?;
+        Ok(Self {
+            input,
+            main_root: None,
+            std_root,
+            external_roots,
+            trace: false,
+            color: ColorChoice::Auto,
+            unicode: UnicodeChoice::Auto,
+            diagnostic_width: None,
+            diagnostic_format: DiagnosticFormat::Human,
+            warning_policy: WarningPolicy::Default,
+            output_dir: None,
+            emit_abi: false,
+            emit_k: false,
+            emit_hull: None,
+            emit_yul: None,
+            emit_sonatina: None,
+            emit_yul_object: None,
+            specialize_options: specialize::SpecializeOptions::default(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EmitTarget {
     Stdout,
@@ -93,6 +132,9 @@ pub(crate) enum WarningPolicy {
 /// roots via `--external-lib NAME=PATH`, `--external-lib=NAME=PATH`, `--lib`,
 /// or `--lib=`.
 pub(crate) fn parse_args(args: Vec<OsString>) -> Result<ParsedArgs, String> {
+    if args.first().is_some_and(|arg| arg == "prove") {
+        return parse_prove_args(args.into_iter().skip(1));
+    }
     if args.len() == 1 && args[0] == OsStr::new("--standard-json") {
         return Ok(ParsedArgs::StandardJson);
     }
@@ -397,12 +439,7 @@ pub(crate) fn parse_args(args: Vec<OsString>) -> Result<ParsedArgs, String> {
     let Some(input) = input else {
         return Err("missing input file".to_owned());
     };
-    if input.extension() != Some(OsStr::new("sol")) {
-        return Err(format!(
-            "input source file `{}` must use the `.sol` extension",
-            input.display()
-        ));
-    }
+    validate_input(&input)?;
     if emit_yul_object.is_some() && emit_yul.is_none() {
         return Err("--emit-yul-object requires --emit-yul".to_owned());
     }
@@ -426,6 +463,57 @@ pub(crate) fn parse_args(args: Vec<OsString>) -> Result<ParsedArgs, String> {
         emit_yul_object,
         specialize_options,
     })))
+}
+
+fn parse_prove_args(mut iter: impl Iterator<Item = OsString>) -> Result<ParsedArgs, String> {
+    let mut args = ProveArgs::default();
+    while let Some(arg) = iter.next() {
+        let (destination, value, option, value_name) = match arg.to_str() {
+            Some("-h" | "--help") => return Ok(ParsedArgs::ProveHelp),
+            Some("-V" | "--version") => return Ok(ParsedArgs::Version),
+            Some("--no-build") => {
+                args.no_build = true;
+                continue;
+            }
+            Some("--manifest-path") => (&mut args.manifest_path, None, "--manifest-path", "PATH"),
+            Some("--std-root") => (&mut args.std_root, None, "--std-root", "DIR"),
+            _ => {
+                if let Some(value) = strip_os_prefix(&arg, "--manifest-path=") {
+                    (
+                        &mut args.manifest_path,
+                        Some(value),
+                        "--manifest-path",
+                        "PATH",
+                    )
+                } else if let Some(value) = strip_os_prefix(&arg, "--std-root=") {
+                    (&mut args.std_root, Some(value), "--std-root", "DIR")
+                } else {
+                    return Err(format!(
+                        "unknown argument for prove `{}`",
+                        arg.to_string_lossy()
+                    ));
+                }
+            }
+        };
+        *destination = Some(match value {
+            Some(value) if value.is_empty() => {
+                return Err(format!("{option}= requires {value_name}"));
+            }
+            Some(value) => PathBuf::from(value),
+            None => next_path_option_value(&mut iter, option, value_name)?,
+        });
+    }
+    Ok(ParsedArgs::Prove(args))
+}
+
+fn validate_input(input: &std::path::Path) -> Result<(), String> {
+    if input.extension() != Some(OsStr::new("sol")) {
+        return Err(format!(
+            "input source file `{}` must use the `.sol` extension",
+            input.display()
+        ));
+    }
+    Ok(())
 }
 
 fn next_os_option_value(
@@ -623,9 +711,11 @@ Solcore Rust driver
 
 Usage: {program} [OPTIONS] [<input.sol>]
        {program} lsp [--stdio]
+       {program} prove [OPTIONS]
 
 Commands:
   lsp                                Run the bundled language server over stdin/stdout
+  prove                              Generate Lean loaders and run lake build (see prove --help)
 
 Options:
   -f, --file FILE                    Input source file (alternative to positional input)
@@ -636,6 +726,7 @@ Options:
   --lib NAME=PATH                    Alias for --external-lib
   -o, --output-dir DIR               Directory for emitted artifact and ABI files
   --abi                              Emit a JSON ABI file for each contract
+  --emit-k                           Emit one K document per reachable library
   --emit-hull[=FILE]                 Emit Hull to stdout or FILE
   --emit-yul[=FILE]                  Emit Yul strict assembly to stdout or FILE
   --emit-sonatina[=FILE]             Emit Sonatina IR to stdout or FILE
@@ -657,6 +748,24 @@ Options:
 
 Std root resolution order:
   --std-root, SOLCORE_STD, <current executable directory>/std, dev checkout std
+"
+    )
+}
+
+pub(crate) fn prove_help_text(program: &str) -> String {
+    format!(
+        "\
+Usage: {program} prove [OPTIONS]
+
+Generate K documents and Lean loaders in the proof directory's .solcore folder,
+then run lake build.
+
+Options:
+  --manifest-path PATH   Use PATH instead of searching for solcore.toml from the current directory up
+  --std-root DIR        Set the std library root
+  --no-build            Generate files without running Lake
+  -h, --help            Show this help text
+  -V, --version         Show version information
 "
     )
 }

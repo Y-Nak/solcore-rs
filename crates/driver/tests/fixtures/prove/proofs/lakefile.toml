@@ -1,0 +1,5 @@
+name = "MiniERC20Proofs"
+defaultTargets = ["Main"]
+
+[[lean_lib]]
+name = "Main"

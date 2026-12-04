@@ -47,19 +47,10 @@ pub(crate) fn maybe_emit_k_outputs(
     entry_file: SourceFile,
     args: &Args,
 ) -> Result<(), String> {
-    use sha2::{Digest, Sha256};
-
     if !args.emit_k {
         return Ok(());
     }
-    let module = parser::parse_file_to_hir(db, entry_file).module(db);
-    let sha256 = |bytes: &[u8]| {
-        Sha256::digest(bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    };
-    for document in specialize::k_documents(db, module, &sha256) {
+    for document in k_documents(db, entry_file) {
         let filename = format!("{}.k.json", document.library);
         write_output_file(
             &PathBuf::from(filename),
@@ -84,6 +75,19 @@ pub(crate) fn maybe_emit_k_outputs(
         }
     }
     Ok(())
+}
+
+pub(crate) fn k_documents(db: &DriverDb, entry_file: SourceFile) -> Vec<specialize::KDocument> {
+    use sha2::{Digest, Sha256};
+
+    let module = parser::parse_file_to_hir(db, entry_file).module(db);
+    let sha256 = |bytes: &[u8]| {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    specialize::k_documents(db, module, &sha256)
 }
 
 fn format_abi_collection_error(error: compiler::AbiCollectionError) -> String {
