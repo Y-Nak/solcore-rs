@@ -61,10 +61,7 @@ pub(crate) fn maybe_emit_k_outputs(
         )?;
         eprintln!(
             "k: {}: {} functions with a body, {} without ({})",
-            document.library,
-            document.written,
-            document.refused.len(),
-            document.hash
+            document.library, document.written, document.without_body, document.hash
         );
         let mut forms = std::collections::BTreeMap::<&str, usize>::new();
         for (_, form) in &document.refused {

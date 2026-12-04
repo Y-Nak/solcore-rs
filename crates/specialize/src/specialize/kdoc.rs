@@ -134,7 +134,9 @@ pub struct KDocument {
     pub hash: String,
     /// How many functions have a body in the document.
     pub written: usize,
-    /// The functions written without a body, each with the form refused.
+    /// Includes both refused functions and intrinsics defined without a body.
+    pub without_body: usize,
+    /// Functions whose source bodies could not be represented.
     pub refused: Vec<(String, String)>,
 }
 
@@ -225,6 +227,7 @@ pub fn k_documents<'db>(
                 s(format!("solcore-rs {}", env!("CARGO_PKG_VERSION"))),
             ),
         ];
+        let without_body = sections.functions.len() - sections.written;
         let lists = vec![
             ("sources", sections.sources),
             ("depends", depends),
@@ -266,6 +269,7 @@ pub fn k_documents<'db>(
             text,
             hash,
             written: sections.written,
+            without_body,
             refused: sections.refused,
         });
     }
@@ -579,7 +583,7 @@ impl<'db> Writer<'db> {
                 }
             }
             Item::InstanceDef(instance) => {
-                sections.impls.push(self.instance(instance));
+                sections.impls.push(self.instance(module, instance));
                 for method in instance.methods(db).clone() {
                     let function = self.function(method.def_id_value(db), sections);
                     sections.functions.push(function);
@@ -741,43 +745,6 @@ impl<'db> Writer<'db> {
             ("supers", self.preds(&supers)?),
             ("methods", a(methods)),
         ])
-    }
-
-    /// The position of the assumption `pred` among those of `class`.
-    fn super_index(&self, class: DefId<'db>, pred: Pred<'db>) -> R<usize> {
-        let db = self.db();
-        let PredKind::InClass { class: wanted, .. } = pred.kind(db) else {
-            return refuse("evidence from a trait's assumption that is not a trait's");
-        };
-        let Some(info) = self.driver.classes.get(&class) else {
-            return refuse("evidence from the assumption of a trait that is not indexed");
-        };
-        let Some(resolution) = self.driver.try_module_resolution(info.module) else {
-            return refuse("a module without name resolution");
-        };
-        let class_vars = type_var_bindings(class, info.class.type_var_elems(db));
-        let lowerer = TypeLowering::from_item_resolutions(
-            db,
-            &resolution.item_resolutions,
-            BinderEnv::from_type_vars(&class_vars),
-        );
-        let found = info
-            .class
-            .super_preds(db)
-            .iter()
-            .enumerate()
-            .filter(|(_, super_pred)| {
-                matches!(
-                    lowerer.lower_pred(**super_pred).kind(db),
-                    PredKind::InClass { class, .. } if class == wanted
-                )
-            })
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>();
-        match found.as_slice() {
-            [index] => Ok(*index),
-            _ => refuse("evidence from a trait's assumption that is not one of its own"),
-        }
     }
 
     fn std_class(&self, name: &str) -> R<DefId<'db>> {
@@ -1121,7 +1088,58 @@ impl<'db> Writer<'db> {
         o(members)
     }
 
-    fn instance(&mut self, instance: InstanceDef<'db>) -> KJson {
+    fn instance_supers(&self, module: Module<'db>, info: &driver::InstanceInfo<'db>) -> R<KJson> {
+        let db = self.db();
+        let goals = hir_ty::solver::declared_superclass_predicates(db, info.head)
+            .ok_or("a superclass without its trait declaration")?;
+        if goals.is_empty() {
+            return Ok(a(Vec::new()));
+        }
+        let base = self
+            .driver
+            .try_module_trait_env(module)
+            .ok_or("an impl without a trait environment")?;
+        let env = trait_env_with_givens(db, base, info.preds.clone());
+        let writer = BodyEvidence {
+            w: self,
+            givens: &info.preds,
+        };
+        let mut supers = Vec::new();
+        for goal in goals {
+            // An explicit prerequisite already carries the selected dictionary.
+            if let Some(index) = info.preds.iter().position(|given| *given == goal) {
+                supers.push(o(vec![("given", n(index))]));
+                continue;
+            }
+            let report = hir_ty::solve_report(db, env, canonical_goal(db, goal));
+            if let Some(choice) = report.undecided_default {
+                return refuse(format!(
+                    "superclass {} depends on the instantiation (candidate {})",
+                    self.pred(goal)?.compact(),
+                    self.def_name(choice.competitor),
+                ));
+            }
+            match report.solution {
+                Solution::Unique { subst, evidence }
+                    if !report.exhausted
+                        && hir_ty::solver::solver_answer_is_closed_over_goal(
+                            db, goal, env, &subst, &evidence,
+                        ) =>
+                {
+                    supers.push(writer.evidence(&evidence)?)
+                }
+                _ => {
+                    return refuse(format!(
+                        "no unique generic proof for superclass {}",
+                        self.pred(goal)?.compact()
+                    ));
+                }
+            }
+        }
+        Ok(a(supers))
+    }
+
+    fn instance(&mut self, module: Module<'db>, instance: InstanceDef<'db>) -> KJson {
         let db = self.db();
         let def = instance.def_id_value(db);
         let type_vars = type_var_bindings(def, instance.type_var_elems(db));
@@ -1130,18 +1148,19 @@ impl<'db> Writer<'db> {
             ("name", s(&name)),
             ("typeParams", self.type_var_names(&type_vars)),
         ];
-        let parts = match self.driver.instances.get(&def) {
-            Some(info) => self
-                .preds(&info.preds)
-                .and_then(|preds| Ok((preds, self.pred(info.head)?))),
-            None => refuse("an impl whose head cannot be lowered"),
-        };
-        match parts {
-            Ok((preds, head)) => {
-                members.push(("preds", preds));
-                members.push(("head", head));
-            }
-            Err(form) => members.push(("refused", s(form))),
+        let declaration = (|| -> R<()> {
+            let info = self
+                .driver
+                .instances
+                .get(&def)
+                .ok_or("an impl whose head cannot be lowered")?;
+            members.push(("preds", self.preds(&info.preds)?));
+            members.push(("head", self.pred(info.head)?));
+            members.push(("supers", self.instance_supers(module, info)?));
+            Ok(())
+        })();
+        if let Err(reason) = declaration {
+            members.push(("refused", s(reason)));
         }
         members.push(("default", KJson::Bool(instance.default_kw(db).is_some())));
         members.push((
@@ -1236,8 +1255,24 @@ impl<'db> Writer<'db> {
             Err(form) => return (parts, Err(form)),
         }
 
+        if let MonoCallOrigin::Builtin(intrinsic) = self
+            .driver
+            .call_origin_for_def(info.function.def_id_value(db))
+        {
+            parts.push(("intrinsic", s(ident_text(db, &sig.name))));
+            if matches!(
+                intrinsic,
+                MonoIntrinsic::ConcatLit
+                    | MonoIntrinsic::StrlenLit
+                    | MonoIntrinsic::KeccakLit
+                    | MonoIntrinsic::KeccakWordLit
+                    | MonoIntrinsic::RevertLit
+            ) {
+                return (parts, Ok(None));
+            }
+        }
         let Some(body) = info.body else {
-            return (parts, Ok(None));
+            return (parts, refuse("a function without a body"));
         };
         let outcome = self.body(info, body, &lowered, givens).map(Some);
         (parts, outcome)
@@ -1422,6 +1457,37 @@ impl<'a, 'db> BodyEvidence<'a, 'db> {
             })
     }
 
+    fn super_index(&self, child: &LogicalEvidence<'db>, pred: Pred<'db>) -> R<usize> {
+        let db = self.db();
+        let head = match child {
+            LogicalEvidence::Instance { instance, args, .. } => {
+                let info = self
+                    .w
+                    .driver
+                    .instances
+                    .get(instance)
+                    .ok_or("a superclass of an unindexed impl")?;
+                TySubst::from_args(args.clone()).apply_pred(db, info.head)
+            }
+            LogicalEvidence::Builtin { pred }
+            | LogicalEvidence::Superclass { pred, .. }
+            | LogicalEvidence::Derived { pred, .. } => *pred,
+        };
+        let slots = hir_ty::solver::declared_superclass_predicates(db, head)
+            .ok_or("a superclass without its trait declaration")?;
+        if let Some(index) = slots.iter().position(|p| *p == pred) {
+            return Ok(index);
+        }
+        let mut matches = slots
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| preds_equal_up_to_comptime(db, **p, pred));
+        match (matches.next(), matches.next()) {
+            (Some((index, _)), None) => Ok(index),
+            _ => refuse("a superclass projection without a unique matching slot"),
+        }
+    }
+
     fn evidence(&self, evidence: &LogicalEvidence<'db>) -> R<KJson> {
         let db = self.db();
         match evidence {
@@ -1446,11 +1512,11 @@ impl<'a, 'db> BodyEvidence<'a, 'db> {
                     _ => refuse("evidence that is an assumption from the impl's head"),
                 }
             }
-            LogicalEvidence::Superclass { class, pred, child } => Ok(o(vec![(
+            LogicalEvidence::Superclass { pred, child, .. } => Ok(o(vec![(
                 "super",
                 o(vec![
                     ("of", self.evidence(child)?),
-                    ("index", n(self.w.super_index(*class, *pred)?)),
+                    ("index", n(self.super_index(child, *pred)?)),
                 ]),
             )])),
             LogicalEvidence::Derived {
@@ -2110,8 +2176,25 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         ty: KJson,
     ) -> R<KJson> {
         let db = self.db();
-        if self.index.string_coercion_evidence.contains_key(&(body, id)) {
-            return refuse("a string made by a call and then converted");
+        if let Some(proof) = self.index.string_coercion_evidence.get(&(body, id)) {
+            // Inference attaches Str.fromString at the expected result type to concatLit.
+            let identity = self
+                .w
+                .std_adt_ty("string", Vec::new())
+                .is_ok_and(|(_, string)| {
+                    *proof
+                        == LogicalEvidence::Builtin {
+                            pred: Pred::in_class(
+                                db,
+                                ClassId::Builtin(BuiltinClassId::Str),
+                                string,
+                                Vec::new(),
+                            ),
+                        }
+                });
+            if !identity {
+                return refuse("a string made by a call and then converted");
+            }
         }
         let resolution = self.resolution(body, callee);
         let arg_ids = self
@@ -2266,6 +2349,33 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                 Ok((self.pair(head, head_ty, tail, tail_ty)?, pair_ty))
             }
         }
+    }
+
+    fn struct_field(
+        &self,
+        body: FuncBody<'db>,
+        base: Id<Expr<'db>>,
+        field: &SpannedElem<'db, Ident<'db>>,
+    ) -> Option<(DefId<'db>, usize)> {
+        let db = self.db();
+        let ty = self.index.expr_tys.get(&(body, base))?;
+        let TyKind::Named {
+            ctor: TyCtor::User(user),
+            ..
+        } = ty.kind(db)
+        else {
+            return None;
+        };
+        // Only a struct is lowered to one constructor with named fields.
+        let [ctor] = self.w.driver.adts.get(&user.def)?.adt.ctors(db).as_slice() else {
+            return None;
+        };
+        let index = ctor
+            .field_names
+            .as_ref()?
+            .iter()
+            .position(|name| name.atom() == field.atom())?;
+        Some((user.def, index))
     }
 
     fn expr(&mut self, body: FuncBody<'db>, id: Id<Expr<'db>>) -> R<KJson> {
@@ -2517,7 +2627,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                     ],
                 ))
             }
-            ExprKind::Field { field, .. } => match resolution {
+            ExprKind::Field { base, field } => match resolution {
                 Some(
                     resolution @ (hir_nameres::Resolution::Ctor { .. }
                     | hir_nameres::Resolution::Builtin(_)
@@ -2528,6 +2638,16 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                     }
                     | hir_nameres::Resolution::Field(_)),
                 ) => self.value(body, id, Some(resolution), &ident_text(db, field), sem_ty),
+                None if let Some((adt, index)) = self.struct_field(body, *base, field) => Ok(node(
+                    "project",
+                    vec![
+                        ("base", self.expr(body, *base)?),
+                        ("adt", s(self.w.def_name(adt))),
+                        ("ctor", n(0)),
+                        ("field", n(index)),
+                        ("ty", ty),
+                    ],
+                )),
                 _ if ident_text(db, field) == "length" => refuse("a length"),
                 _ => refuse("a field of a value"),
             },

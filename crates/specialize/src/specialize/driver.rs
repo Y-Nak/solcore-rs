@@ -952,23 +952,7 @@ impl<'db> Driver<'db> {
         if std_key.logical_path.as_slice() != ["std"] {
             return None;
         }
-        match def.name(self.db).as_deref()? {
-            "addWord" => Some(MonoIntrinsic::PrimAddWord),
-            "subWord" => Some(MonoIntrinsic::SubWord),
-            "mulWord" => Some(MonoIntrinsic::MulWord),
-            "gtWord" => Some(MonoIntrinsic::GtWord),
-            "bxorWord" => Some(MonoIntrinsic::BxorWord),
-            "bandWord" => Some(MonoIntrinsic::BandWord),
-            "borWord" => Some(MonoIntrinsic::BorWord),
-            "bnotWord" => Some(MonoIntrinsic::BnotWord),
-            "eqWord" => Some(MonoIntrinsic::PrimEqWord),
-            "concatLit" => Some(MonoIntrinsic::ConcatLit),
-            "strlenLit" => Some(MonoIntrinsic::StrlenLit),
-            "keccakLit" => Some(MonoIntrinsic::KeccakLit),
-            "keccakWordLit" => Some(MonoIntrinsic::KeccakWordLit),
-            "revertLit" => Some(MonoIntrinsic::RevertLit),
-            _ => None,
-        }
+        MonoIntrinsic::from_std_name(def.name(self.db).as_deref()?)
     }
 
     pub(super) fn std_intrinsic_named(&self, name: &str) -> Option<MonoIntrinsic> {

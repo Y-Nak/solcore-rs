@@ -125,8 +125,9 @@ use engine::{Answer, TabledEngine};
 #[cfg(test)]
 pub(crate) use engine::{MAX_TABLE_ANSWERS, MAX_TERM_SIZE};
 pub use env::{
-    direct_superclass_predicates, trait_env_for_module, trait_env_from_module_resolution,
-    trait_env_from_module_resolution_and_imports, trait_env_with_givens,
+    declared_superclass_predicates, direct_superclass_predicates, trait_env_for_module,
+    trait_env_from_module_resolution, trait_env_from_module_resolution_and_imports,
+    trait_env_with_givens,
 };
 use evidence::{apply_evidence, clause_evidence, solution_from_answers};
 use instance_facts::{InstanceFact, module_instance_facts};
@@ -538,7 +539,7 @@ pub struct SolverStats {
 
 /// Returns whether selected evidence introduces no variables beyond the goal
 /// and its local assumptions. A unique but open answer is still ambiguous.
-pub(crate) fn solver_answer_is_closed_over_goal<'db>(
+pub fn solver_answer_is_closed_over_goal<'db>(
     db: &'db dyn Db,
     goal: Pred<'db>,
     trait_env: TraitEnvId<'db>,

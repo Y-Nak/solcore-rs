@@ -44,11 +44,25 @@ pub fn check_documents(docs: &BTreeMap<String, Value>) {
             }
         }
         for implementation in items(&doc["impls"]) {
-            DefinitionCheck::new(&defs, implementation, 0).check(implementation);
+            let check = DefinitionCheck::new(&defs, implementation, 0);
             let name = string(&implementation["name"]);
             let trait_def = implementation["head"]["trait"]
                 .as_str()
                 .map(|tr| lookup(&defs.traits, tr, "trait", name));
+            if let Some(slots) = implementation.get("supers") {
+                assert!(implementation.get("refused").is_none(), "{name}");
+                let supers = trait_def.map_or(&[][..], |tr| items(&tr["supers"]));
+                assert_eq!(items(slots).len(), supers.len(), "{name}: superclass count");
+                for (proof, pred) in items(slots).iter().zip(supers) {
+                    let expected = instantiate_superclass(pred, &implementation["head"]);
+                    check.proves(proof, &expected);
+                }
+            } else {
+                assert!(
+                    implementation["refused"].is_string(),
+                    "{name}: missing supers"
+                );
+            }
             for method in items(&implementation["methods"]) {
                 lookup(
                     &defs.functions,
@@ -60,6 +74,7 @@ pub fn check_documents(docs: &BTreeMap<String, Value>) {
                     trait_method(trait_def, &method["method"], name);
                 }
             }
+            check.check(implementation);
         }
         for contract in items(&doc["contracts"]) {
             DefinitionCheck::new(&defs, contract, 0).check(contract);
@@ -83,10 +98,16 @@ pub fn check_documents(docs: &BTreeMap<String, Value>) {
         }
         for function in items(&doc["functions"]) {
             let name = string(&function["name"]);
-            assert_ne!(
-                function.get("body").is_some(),
-                function.get("refused").is_some(),
-                "{name}: expected exactly one of body and refused"
+            let intrinsic = name
+                .strip_prefix("std:std.")
+                .filter(|name| specialize::MonoIntrinsic::from_std_name(name).is_some());
+            assert_eq!(function.get("intrinsic").map(string), intrinsic, "{name}");
+            assert!(
+                matches!(
+                    (function.get("body"), function.get("refused"), intrinsic),
+                    (Some(_), None, _) | (None, Some(_), None) | (None, None, Some(_))
+                ),
+                "{name}: expected a body, a refusal, or a bodiless intrinsic"
             );
             if let Some(body) = function.get("body") {
                 items(body);
@@ -207,6 +228,38 @@ fn substitute(ty: &Value, args: &[Value]) -> Value {
     }
 }
 
+fn instantiate_superclass(pred: &Value, head: &Value) -> Value {
+    let args: Vec<_> = std::iter::once(&head["main"])
+        .chain(items(&head["args"]))
+        .cloned()
+        .collect();
+    substitute(pred, &args)
+}
+
+// The solver matches dictionary predicates on value types, including nested
+// type arguments. An impl for word can witness a goal for comptime<word>.
+fn dictionary_types_equal(left: &Value, right: &Value) -> bool {
+    if let Some(inner) = left.get("comptime") {
+        return dictionary_types_equal(inner, right);
+    }
+    if let Some(inner) = right.get("comptime") {
+        return dictionary_types_equal(left, inner);
+    }
+    match (left, right) {
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter().all(|(k, v)| {
+                    b.get(k)
+                        .is_some_and(|other| dictionary_types_equal(v, other))
+                })
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| dictionary_types_equal(x, y))
+        }
+        _ => left == right,
+    }
+}
+
 #[derive(Default)]
 struct Names<T> {
     bound: BTreeSet<T>,
@@ -258,11 +311,19 @@ impl<'a> DefinitionCheck<'a> {
         self.locals.check(self.name, "local");
     }
 
-    // Return the predicate witnessed by the evidence so a superclass index
-    // can be checked against the trait of its child evidence.
-    fn evidence(&self, evidence: &'a Value) -> &'a Value {
+    fn proves(&self, evidence: &'a Value, expected: &Value) {
+        let actual = self.evidence(evidence);
+        assert!(
+            dictionary_types_equal(&actual, expected),
+            "{}: {evidence} proves {actual}, expected {expected}",
+            self.name
+        );
+    }
+
+    // Return the instantiated predicate, in the binders of the current definition.
+    fn evidence(&self, evidence: &'a Value) -> Value {
         if let Some(given) = evidence.get("given") {
-            &self.preds[checked_index(given, self.preds.len(), "given", self.name)]
+            self.preds[checked_index(given, self.preds.len(), "given", self.name)].clone()
         } else if let Some(implementation) = evidence.get("impl") {
             let def = lookup(&self.defs.impls, string(implementation), "impl", self.name);
             self.check_count(&evidence["sub"], &def["preds"], "impl evidence");
@@ -271,10 +332,11 @@ impl<'a> DefinitionCheck<'a> {
                 &def["typeParams"],
                 "impl type arguments",
             );
-            for sub in items(&evidence["sub"]) {
-                self.evidence(sub);
+            let args = items(&evidence["tyArgs"]);
+            for (sub, pred) in items(&evidence["sub"]).iter().zip(items(&def["preds"])) {
+                self.proves(sub, &substitute(pred, args));
             }
-            &def["head"]
+            substitute(&def["head"], args)
         } else if let Some(superclass) = evidence.get("super") {
             let child = self.evidence(&superclass["of"]);
             let def = lookup(
@@ -284,14 +346,15 @@ impl<'a> DefinitionCheck<'a> {
                 self.name,
             );
             let supers = items(&def["supers"]);
-            &supers[checked_index(&superclass["index"], supers.len(), "superclass", self.name)]
+            let slot = checked_index(&superclass["index"], supers.len(), "superclass", self.name);
+            instantiate_superclass(&supers[slot], &child)
         } else if evidence.get("derived").is_some() {
             for sub in items(&evidence["sub"]) {
                 self.evidence(sub);
             }
-            &evidence["pred"]
+            evidence["pred"].clone()
         } else if let Some(builtin) = evidence.get("builtin") {
-            builtin
+            builtin.clone()
         } else {
             panic!("{}: evidence of no kind: {evidence}", self.name);
         }
@@ -421,13 +484,25 @@ impl<'a> DefinitionCheck<'a> {
                 }
             }
             Some("project") => {
+                let adt = self.defs.adts[string(&node["adt"])];
+                assert_eq!(
+                    items(&adt["ctors"]).len(),
+                    1,
+                    "{}: struct constructor",
+                    self.name
+                );
                 let ctor = self.constructor(&node["adt"], &node["ctor"]);
-                checked_index(
+                let index = checked_index(
                     &node["field"],
                     items(&ctor["fields"]).len(),
                     "field",
                     self.name,
                 );
+                let base = &node["base"]["ty"];
+                assert_eq!(base["adt"], node["adt"], "{}: projection base", self.name);
+                self.check_count(&base["args"], &adt["typeParams"], "struct type arguments");
+                let field_ty = substitute(&ctor["fields"][index], items(&base["args"]));
+                assert_eq!(node["ty"], field_ty, "{}: projected field type", self.name);
             }
             Some("call") if node.get("callee").is_some() => {
                 let callee = &node["callee"];

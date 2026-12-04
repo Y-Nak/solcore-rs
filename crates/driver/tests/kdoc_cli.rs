@@ -22,6 +22,88 @@ fn minierc20_matches_golden_documents() {
 }
 
 #[test]
+fn std_definitions_and_intrinsic_bodies_are_complete() {
+    let doc: Value = serde_json::from_str(include_str!("fixtures/kdoc/std.k.json")).unwrap();
+    let refused: Vec<_> = ["adts", "traits", "impls", "functions", "contracts"]
+        .iter()
+        .flat_map(|section| doc[section].as_array().unwrap())
+        .filter_map(|def| Some((&def["name"], def.get("refused")?)))
+        .collect();
+    assert!(refused.is_empty(), "refused std definitions: {refused:?}");
+
+    let mut intrinsics = BTreeMap::new();
+    for decl in include_str!("../../../std/std.sol")
+        .split("\nfunction ")
+        .skip(1)
+    {
+        let name = decl.split(['(', '<']).next().unwrap();
+        if specialize::MonoIntrinsic::from_std_name(name).is_some() {
+            let body = decl.split_once('{').unwrap().1.trim_start();
+            intrinsics.insert(name, body.starts_with("unimplemented();"));
+        }
+    }
+    assert_eq!(intrinsics.len(), 14);
+    assert_eq!(
+        intrinsics
+            .values()
+            .filter(|&&placeholder| placeholder)
+            .count(),
+        5
+    );
+    let emitted: BTreeMap<_, _> = doc["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| {
+            Some((
+                f.get("intrinsic")?.as_str().unwrap(),
+                f.get("body").is_none(),
+            ))
+        })
+        .collect();
+    assert_eq!(
+        emitted, intrinsics,
+        "only std's placeholder bodies may be omitted"
+    );
+}
+
+#[test]
+fn generic_struct_fields_and_repeated_superclass_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("main.sol");
+    fs::write(
+        &entry,
+        r#"pragma solcore;
+import * from std;
+struct Record<a> { tag: word; length: a; }
+function readLength<a>(x: Record<a>) returns (a) { return x.length; }
+function materialize() returns (memory<string>) { return concatLit("a", "b"); }
+trait Parent<t> {}
+trait Both<a, b> where a: Parent, b: Parent {}
+impl<t> Both<t, t> where t: Parent {}
+"#,
+    )
+    .unwrap();
+    let docs = emit_k_documents(&entry);
+    check_documents(&docs, None);
+    let main: Value = serde_json::from_str(&docs["main.k.json"]).unwrap();
+    let functions = main["functions"].as_array().unwrap();
+    let function = |name| functions.iter().find(|f| f["name"] == name).unwrap();
+    let project = &function("main:main.readLength")["body"][0]["value"];
+    assert_eq!(project["k"], "project");
+    assert_eq!(project["field"], 1);
+    assert_eq!(project["ty"], serde_json::json!({"var": 0}));
+    assert_eq!(
+        function("main:main.materialize")["refused"],
+        "a string made by a call and then converted"
+    );
+    assert_eq!(
+        main["impls"][0]["supers"],
+        serde_json::json!([{"given": 0}, {"given": 0}])
+    );
+}
+
+#[test]
 fn function_values_keep_type_arguments_that_appear_only_in_constraints() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../specialize/tests/fixtures/function_value_evidence/main.sol");
@@ -122,7 +204,11 @@ fn k_documents_are_well_formed(fixture: Fixture<&str>) {
         "{} emitted a different std document",
         fixture.path()
     );
-    check_documents(&docs);
+    // Here the caller's Q dictionary can select a different StorageSize default.
+    let unresolved = Path::new(fixture.path())
+        .ends_with("superclass-default-across-modules/main.sol")
+        .then_some("main:lib.impl#B<Box($0)>");
+    check_documents(&docs, unresolved);
 }
 
 #[test]
@@ -143,11 +229,11 @@ contract Example {
     .unwrap();
     let docs = emit_k_documents(&entry);
     assert!(docs["main.k.json"].contains(r#""k":"fn","name":"std:std.lidx""#));
-    check_documents(&docs);
+    check_documents(&docs, None);
 }
 
-fn check_documents(docs: &BTreeMap<String, String>) {
-    let docs = docs
+fn check_documents(docs: &BTreeMap<String, String>, unresolved: Option<&str>) {
+    let docs: BTreeMap<_, _> = docs
         .iter()
         .map(|(file, text)| {
             let doc: Value = serde_json::from_str(text)
@@ -157,6 +243,17 @@ fn check_documents(docs: &BTreeMap<String, String>) {
             (library.to_owned(), doc)
         })
         .collect();
+    let refused: Vec<_> = docs
+        .values()
+        .flat_map(|doc| doc["impls"].as_array().unwrap())
+        .filter(|imp| imp.get("refused").is_some())
+        .map(|imp| kdoc::string(&imp["name"]))
+        .collect();
+    assert_eq!(
+        refused,
+        unresolved.into_iter().collect::<Vec<_>>(),
+        "refused impls"
+    );
     kdoc::check_documents(&docs);
 }
 

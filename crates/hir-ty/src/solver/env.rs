@@ -237,7 +237,6 @@ pub fn direct_superclass_predicates<'db>(
     else {
         return Vec::new();
     };
-    let mut predicates = Vec::new();
     let clause_sets = match base.source(db) {
         BaseTraitEnvSource::Module(source) => source
             .superclass_modules
@@ -246,8 +245,40 @@ pub fn direct_superclass_predicates<'db>(
             .collect::<Vec<_>>(),
         BaseTraitEnvSource::Resolved { clause_sets } => clause_sets.clone(),
     };
+    unique_preds(superclass_slots(db, *class, predicate, &clause_sets))
+}
+
+/// The trait declaration's slots, including slots that coincide at this head.
+/// Dictionary solving can deduplicate its goals; a serialized trait cannot.
+pub fn declared_superclass_predicates<'db>(
+    db: &'db dyn Db,
+    predicate: Pred<'db>,
+) -> Option<Vec<Pred<'db>>> {
+    let PredKind::InClass {
+        class: ClassId::User(class),
+        ..
+    } = predicate.kind(db)
+    else {
+        return Some(Vec::new());
+    };
+    let module = nameres::module_id_for_source_file(db, class.file(db))?;
+    Some(superclass_slots(
+        db,
+        *class,
+        predicate,
+        &[module_superclass_clause_set(db, module)],
+    ))
+}
+
+fn superclass_slots<'db>(
+    db: &'db dyn Db,
+    class: DefId<'db>,
+    predicate: Pred<'db>,
+    clause_sets: &[TraitClauseSetId<'db>],
+) -> Vec<Pred<'db>> {
+    let mut predicates = Vec::new();
     for clause in clause_sets.iter().flat_map(|set| set.clauses(db)) {
-        if clause.origin != ClauseOrigin::Superclass(*class) {
+        if clause.origin != ClauseOrigin::Superclass(class) {
             continue;
         }
         let [child] = clause.conditions.as_slice() else {
@@ -265,7 +296,7 @@ pub fn direct_superclass_predicates<'db>(
             predicates.extend(parents);
         }
     }
-    unique_preds(predicates)
+    predicates
 }
 
 #[salsa::tracked(returns(ref))]
