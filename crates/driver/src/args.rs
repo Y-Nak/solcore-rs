@@ -48,8 +48,8 @@ pub(crate) struct Args {
     pub(crate) output_dir: Option<PathBuf>,
     /// Emits one ABI JSON file per reachable local contract.
     pub(crate) emit_abi: bool,
-    /// Writes one K document per reachable library (`<library>.k.json`).
-    pub(crate) emit_k: bool,
+    /// Writes one SAIL document per reachable library (`<library>.sail.json`).
+    pub(crate) emit_sail: bool,
     /// Optional Hull output target.
     pub(crate) emit_hull: Option<EmitTarget>,
     /// Optional Yul output target.
@@ -82,7 +82,7 @@ impl Args {
             warning_policy: WarningPolicy::Default,
             output_dir: None,
             emit_abi: false,
-            emit_k: false,
+            emit_sail: false,
             emit_hull: None,
             emit_yul: None,
             emit_sonatina: None,
@@ -154,7 +154,7 @@ pub(crate) fn parse_args(args: Vec<OsString>) -> Result<ParsedArgs, String> {
     let mut warning_policy = WarningPolicy::Default;
     let mut output_dir = None;
     let mut emit_abi = false;
-    let mut emit_k = false;
+    let mut emit_sail = false;
     let mut emit_hull = None;
     let mut emit_yul = None;
     let mut emit_sonatina = None;
@@ -282,8 +282,8 @@ pub(crate) fn parse_args(args: Vec<OsString>) -> Result<ParsedArgs, String> {
             Some("--abi") => {
                 emit_abi = true;
             }
-            Some("--emit-k") => {
-                emit_k = true;
+            Some("--emit-sail") => {
+                emit_sail = true;
             }
             Some("--emit-hull") => {
                 emit_hull = Some(EmitTarget::Stdout);
@@ -456,7 +456,7 @@ pub(crate) fn parse_args(args: Vec<OsString>) -> Result<ParsedArgs, String> {
         warning_policy,
         output_dir,
         emit_abi,
-        emit_k,
+        emit_sail,
         emit_hull,
         emit_yul,
         emit_sonatina,
@@ -726,7 +726,7 @@ Options:
   --lib NAME=PATH                    Alias for --external-lib
   -o, --output-dir DIR               Directory for emitted artifact and ABI files
   --abi                              Emit a JSON ABI file for each contract
-  --emit-k                           Emit one K document per reachable library
+  --emit-sail                        Emit one SAIL document per reachable library
   --emit-hull[=FILE]                 Emit Hull to stdout or FILE
   --emit-yul[=FILE]                  Emit Yul strict assembly to stdout or FILE
   --emit-sonatina[=FILE]             Emit Sonatina IR to stdout or FILE
@@ -757,7 +757,7 @@ pub(crate) fn prove_help_text(program: &str) -> String {
         "\
 Usage: {program} prove [OPTIONS]
 
-Generate K documents and Lean loaders in the proof directory's .solcore folder,
+Generate SAIL documents and Lean loaders in the proof directory's .solcore folder,
 then run lake build.
 
 Options:

@@ -31,7 +31,7 @@ impl ProofBuild {
         Ok((args, build))
     }
 
-    pub(crate) fn run(&self, documents: Vec<specialize::KDocument>) -> Result<i32, String> {
+    pub(crate) fn run(&self, documents: Vec<specialize::SailDocument>) -> Result<i32, String> {
         let generated_dir = self.dir.join(".solcore");
         let written = sync_generated_files(&generated_dir, documents).map_err(|err| {
             format!(
@@ -131,9 +131,21 @@ fn is_lean_id_rest(ch: char) -> bool {
         || matches!(ch as u32, 0x2080..=0x2089 | 0x2090..=0x209c | 0x1d62..=0x1d6a | 0x2c7c)
 }
 
-fn lean_loader(doc: &specialize::KDocument, json: &str, segment: &str) -> io::Result<String> {
+fn lean_loader(doc: &specialize::SailDocument, json: &str, segment: &str) -> io::Result<String> {
     // Read the dependency metadata without deserializing the program trees.
     let header: BTreeMap<&str, &RawValue> = serde_json::from_str(&doc.text)?;
+    let format = header
+        .get("format")
+        .and_then(|value| serde_json::from_str::<String>(value.get()).ok());
+    if format.as_deref() != Some(specialize::SailDocument::FORMAT) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "expected SAIL document format {} in {json}",
+                specialize::SailDocument::FORMAT
+            ),
+        ));
+    }
     let depends = header.get("depends").ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -177,11 +189,11 @@ fn lean_loader(doc: &specialize::KDocument, json: &str, segment: &str) -> io::Re
     Ok(loader)
 }
 
-fn sync_generated_files(dir: &Path, documents: Vec<specialize::KDocument>) -> io::Result<usize> {
+fn sync_generated_files(dir: &Path, documents: Vec<specialize::SailDocument>) -> io::Result<usize> {
     let mut files = Vec::with_capacity(documents.len() * 2);
     for doc in documents {
         let segment = module_segment(&doc.library);
-        let json = format!("{}.k.json", doc.library);
+        let json = format!("{}.sail.json", doc.library);
         let loader = lean_loader(&doc, &json, &segment)?;
         files.extend([(json, doc.text), (format!("{segment}.lean"), loader)]);
     }
@@ -271,4 +283,28 @@ fn prune(dir: &Path, mut keep: impl FnMut(&OsStr, fs::FileType) -> bool) -> io::
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loader_rejects_the_previous_document_format() {
+        let doc = specialize::SailDocument {
+            library: "main".into(),
+            text: serde_json::json!({
+                "format": concat!("solcore.", "k/1"),
+                "depends": [],
+            })
+            .to_string(),
+            hash: String::new(),
+            written: 0,
+            without_body: 0,
+            refused: Vec::new(),
+        };
+        let error = lean_loader(&doc, "main.sail.json", "Main").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("solcore.sail/1"));
+    }
 }

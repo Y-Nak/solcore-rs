@@ -44,23 +44,23 @@ pub(crate) fn maybe_emit_abi_outputs(
 }
 
 /// Writes the complete std document and the reachable application libraries.
-pub(crate) fn maybe_emit_k_outputs(
+pub(crate) fn maybe_emit_sail_outputs(
     db: &DriverDb,
     entry_file: SourceFile,
     args: &Args,
 ) -> Result<(), String> {
-    if !args.emit_k {
+    if !args.emit_sail {
         return Ok(());
     }
-    for document in k_documents(db, entry_file, args)? {
-        let filename = format!("{}.k.json", document.library);
+    for document in sail_documents(db, entry_file, args)? {
+        let filename = format!("{}.sail.json", document.library);
         write_output_file(
             &PathBuf::from(filename),
             args.output_dir.as_deref(),
             &document.text,
         )?;
         eprintln!(
-            "k: {}: {} functions with a body, {} without ({})",
+            "SAIL document: {}: {} functions with a body, {} without ({})",
             document.library, document.written, document.without_body, document.hash
         );
         let mut forms = std::collections::BTreeMap::<&str, usize>::new();
@@ -70,17 +70,17 @@ pub(crate) fn maybe_emit_k_outputs(
         let mut forms = forms.into_iter().collect::<Vec<_>>();
         forms.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
         for (form, count) in forms {
-            eprintln!("k:   {count:5}  {form}");
+            eprintln!("SAIL document:   {count:5}  {form}");
         }
     }
     Ok(())
 }
 
-pub(crate) fn k_documents(
+pub(crate) fn sail_documents(
     db: &DriverDb,
     entry_file: SourceFile,
     args: &Args,
-) -> Result<Vec<specialize::KDocument>, String> {
+) -> Result<Vec<specialize::SailDocument>, String> {
     use sha2::{Digest, Sha256};
 
     let module = parser::parse_file_to_hir(db, entry_file).module(db);
@@ -90,17 +90,17 @@ pub(crate) fn k_documents(
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()
     };
-    let std_db = load_k_std(db.module_tree().std_root(db))?;
-    check_k_std(&std_db).map_err(|(module, diagnostics)| {
+    let std_db = load_sail_std(db.module_tree().std_root(db))?;
+    check_sail_std(&std_db).map_err(|(module, diagnostics)| {
         format!(
-            "cannot emit K for {module}:\n{}",
+            "cannot emit SAIL document for {module}:\n{}",
             render_diagnostics(&std_db, &diagnostics, args),
         )
     })?;
-    Ok(specialize::k_documents(db, module, &std_db, &sha256))
+    Ok(specialize::sail_documents(db, module, &std_db, &sha256))
 }
 
-fn check_k_std(db: &DriverDb) -> Result<(), (String, Vec<Diagnostic>)> {
+fn check_sail_std(db: &DriverDb) -> Result<(), (String, Vec<Diagnostic>)> {
     for key in db.module_file_snapshot().files(db).keys() {
         let id = module_id_from_key(db, key);
         let diagnostics: Vec<_> = nameres::module_diagnostics_with_bodies(db, id)
@@ -117,7 +117,7 @@ fn check_k_std(db: &DriverDb) -> Result<(), (String, Vec<Diagnostic>)> {
 
 /// A separate database keeps application definitions out of std inference,
 /// and keeps the extra std modules out of the application's frontend and backends.
-fn load_k_std(root: &Path) -> Result<DriverDb, String> {
+fn load_sail_std(root: &Path) -> Result<DriverDb, String> {
     let mut db = DriverDb::new();
     db.module_tree = Some(ModuleTree::new(
         &db,
@@ -274,9 +274,9 @@ mod tests {
                     .join("../../std")
                     .canonicalize()
                     .unwrap();
-                let db = load_k_std(&root).unwrap();
+                let db = load_sail_std(&root).unwrap();
                 assert_eq!(db.module_file_snapshot().files(&db).len(), 12);
-                check_k_std(&db).unwrap();
+                check_sail_std(&db).unwrap();
             })
             .unwrap()
             .join()

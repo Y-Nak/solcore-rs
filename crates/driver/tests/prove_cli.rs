@@ -31,21 +31,22 @@ fn prove_refreshes_generated_files_without_rewriting_unchanged_files() {
     assert_names(&generated, &["Sol"]);
     assert_names(
         &sol,
-        &["Main.lean", "Std.lean", "main.k.json", "std.k.json"],
+        &["Main.lean", "Std.lean", "main.sail.json", "std.sail.json"],
     );
     let main = check_loader(&sol, "main", "Main", Some(("std", "Std")));
     let std = check_loader(&sol, "std", "Std", None);
     assert_eq!(
-        fs::read_to_string(sol.join("main.k.json")).unwrap(),
-        include_str!("fixtures/kdoc/128minierc20.k.json"),
+        fs::read_to_string(sol.join("main.sail.json")).unwrap(),
+        include_str!("fixtures/sail/128minierc20.sail.json"),
     );
     assert_eq!(
-        fs::read_to_string(sol.join("std.k.json")).unwrap(),
-        include_str!("fixtures/kdoc/std.k.json"),
+        fs::read_to_string(sol.join("std.sail.json")).unwrap(),
+        include_str!("fixtures/sail/std.sail.json"),
     );
 
     let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-    let files = ["Main.lean", "Std.lean", "main.k.json", "std.k.json"].map(|name| sol.join(name));
+    let files =
+        ["Main.lean", "Std.lean", "main.sail.json", "std.sail.json"].map(|name| sol.join(name));
     for file in &files {
         File::options()
             .write(true)
@@ -54,7 +55,7 @@ fn prove_refreshes_generated_files_without_rewriting_unchanged_files() {
             .set_times(FileTimes::new().set_modified(old_time))
             .unwrap();
     }
-    fs::write(generated.join("stale.k.json"), "old").unwrap();
+    fs::write(generated.join("stale.sail.json"), "old").unwrap();
     fs::write(sol.join("Stale.lean"), "old").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(&proofs, generated.join("stale-link")).unwrap();
@@ -68,7 +69,7 @@ fn prove_refreshes_generated_files_without_rewriting_unchanged_files() {
     assert_names(&generated, &["Sol"]);
     assert_names(
         &sol,
-        &["Main.lean", "Std.lean", "main.k.json", "std.k.json"],
+        &["Main.lean", "Std.lean", "main.sail.json", "std.sail.json"],
     );
 
     fs::write(
@@ -161,9 +162,9 @@ dir = 'unused/../lean'
             "Extra.lean",
             "Main.lean",
             "Std.lean",
-            "extra.k.json",
-            "main.k.json",
-            "std.k.json",
+            "extra.sail.json",
+            "main.sail.json",
+            "std.sail.json",
         ],
     );
     check_loader(&sol, "extra", "Extra", None);
@@ -174,7 +175,7 @@ dir = 'unused/../lean'
     assert_success(&invoke());
     assert_names(
         &sol,
-        &["Main.lean", "Std.lean", "main.k.json", "std.k.json"],
+        &["Main.lean", "Std.lean", "main.sail.json", "std.sail.json"],
     );
     assert_eq!(check_loader(&sol, "std", "Std", None), std);
 }
@@ -210,7 +211,7 @@ function f() returns (uint256) { return uint256(g()); }
     let error = stderr(&output);
     assert!(
         error.contains(
-            "main.k.json has 2 dependencies, but the Lean loader takes at most one dependency"
+            "main.sail.json has 2 dependencies, but the Lean loader takes at most one dependency"
         ),
         "{error}"
     );
@@ -258,7 +259,7 @@ fn prove_preserves_the_existing_frontend_diagnostic_and_writes_nothing_on_error(
     let entry = root.join("src/main.sol");
     fs::write(&entry, "pragma solcore;\nfunction broken(\n").unwrap();
     let proof = run(prove(root).arg("--no-build"));
-    let compiler = run(cli(root).args(["--emit-k", "src/main.sol"]));
+    let compiler = run(cli(root).args(["--emit-sail", "src/main.sol"]));
     assert_eq!(proof.status.code(), Some(1));
     assert_eq!(proof.status, compiler.status);
     assert!(!proof.stderr.is_empty());
@@ -329,13 +330,13 @@ exit {code}
 }
 
 #[test]
-fn cli_help_documents_prove_and_emit_k() {
+fn cli_help_documents_prove_and_emit_sail() {
     let project = project();
     let general = run(cli(project.path()).arg("--help"));
     assert_success(&general);
     let help = String::from_utf8(general.stdout).unwrap();
     assert!(help.contains("prove [OPTIONS]"));
-    assert!(help.contains("--emit-k"));
+    assert!(help.contains("--emit-sail"));
     let subcommand = run(prove(project.path()).arg("--help"));
     assert_success(&subcommand);
     let help = String::from_utf8(subcommand.stdout).unwrap();
@@ -400,7 +401,7 @@ fn check_loader(
     segment: &str,
     dependency: Option<(&str, &str)>,
 ) -> String {
-    let json = format!("{library}.k.json");
+    let json = format!("{library}.sail.json");
     let doc: Value = serde_json::from_slice(&fs::read(sol.join(&json)).unwrap()).unwrap();
     assert_eq!(doc["library"], library);
     let hash = doc["hash"].as_str().unwrap();

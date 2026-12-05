@@ -6,9 +6,9 @@ use std::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-pub fn check_documents(docs: &BTreeMap<String, Value>) {
+pub fn checsail_documents(docs: &BTreeMap<String, Value>) {
     for (library, doc) in docs {
-        assert_eq!(doc["format"], "solcore.k/1", "{library}");
+        assert_eq!(doc["format"], "solcore.sail/1", "{library}");
         check_hash(library, doc);
 
         // A definition in an emitted but undeclared library cannot resolve a reference.

@@ -1,4 +1,4 @@
-//! The K document (draft): the typed program before specialization, written
+//! The SAIL document (draft): the typed program before specialization, written
 //! as data for a proof environment to load.
 //!
 //! One document covers all of std. The other libraries contain the modules
@@ -31,21 +31,21 @@ use super::{
 
 /// A JSON value whose members keep the order they were written in.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KJson {
+pub enum SailJson {
     Bool(bool),
     Num(u64),
     Str(String),
-    Arr(Vec<KJson>),
-    Obj(Vec<(String, KJson)>),
+    Arr(Vec<SailJson>),
+    Obj(Vec<(String, SailJson)>),
 }
 
-impl KJson {
+impl SailJson {
     fn write(&self, out: &mut String, sorted: bool) {
         match self {
-            KJson::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
-            KJson::Num(value) => out.push_str(&value.to_string()),
-            KJson::Str(value) => write_json_string(out, value),
-            KJson::Arr(items) => {
+            SailJson::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+            SailJson::Num(value) => out.push_str(&value.to_string()),
+            SailJson::Str(value) => write_json_string(out, value),
+            SailJson::Arr(items) => {
                 out.push('[');
                 for (index, item) in items.iter().enumerate() {
                     if index > 0 {
@@ -55,7 +55,7 @@ impl KJson {
                 }
                 out.push(']');
             }
-            KJson::Obj(members) => {
+            SailJson::Obj(members) => {
                 let mut order = members.iter().collect::<Vec<_>>();
                 if sorted {
                     order.sort_by(|left, right| left.0.cmp(&right.0));
@@ -104,20 +104,20 @@ fn write_json_string(out: &mut String, value: &str) {
     out.push('"');
 }
 
-fn s(value: impl Into<String>) -> KJson {
-    KJson::Str(value.into())
+fn s(value: impl Into<String>) -> SailJson {
+    SailJson::Str(value.into())
 }
 
-fn n(value: usize) -> KJson {
-    KJson::Num(value as u64)
+fn n(value: usize) -> SailJson {
+    SailJson::Num(value as u64)
 }
 
-fn a(items: Vec<KJson>) -> KJson {
-    KJson::Arr(items)
+fn a(items: Vec<SailJson>) -> SailJson {
+    SailJson::Arr(items)
 }
 
-fn o(members: Vec<(&str, KJson)>) -> KJson {
-    KJson::Obj(
+fn o(members: Vec<(&str, SailJson)>) -> SailJson {
+    SailJson::Obj(
         members
             .into_iter()
             .map(|(name, value)| (name.to_owned(), value))
@@ -125,9 +125,9 @@ fn o(members: Vec<(&str, KJson)>) -> KJson {
     )
 }
 
-/// One library's document.
+/// One library's SAIL document.
 #[derive(Debug, Clone)]
-pub struct KDocument {
+pub struct SailDocument {
     /// The library: `main`, `std` or an external library's name.
     pub library: String,
     /// The document's text.
@@ -142,15 +142,19 @@ pub struct KDocument {
     pub refused: Vec<(String, String)>,
 }
 
+impl SailDocument {
+    pub const FORMAT: &'static str = "solcore.sail/1";
+}
+
 #[derive(Default)]
 struct Sections {
     library: String,
-    sources: Vec<KJson>,
-    adts: Vec<KJson>,
-    traits: Vec<KJson>,
-    impls: Vec<KJson>,
-    functions: Vec<KJson>,
-    contracts: Vec<KJson>,
+    sources: Vec<SailJson>,
+    adts: Vec<SailJson>,
+    traits: Vec<SailJson>,
+    impls: Vec<SailJson>,
+    functions: Vec<SailJson>,
+    contracts: Vec<SailJson>,
     depends: BTreeSet<String>,
     written: usize,
     refused: Vec<(String, String)>,
@@ -161,12 +165,12 @@ struct Sections {
 /// Each std module is its own inference entry in a database containing only std.
 /// `sha256` gives the lowercase hexadecimal SHA-256 of its argument. Documents
 /// follow their dependencies in the result.
-pub fn k_documents<'db>(
+pub fn sail_documents<'db>(
     db: &'db dyn Db,
     module: Module<'db>,
     std_db: &dyn Db,
     sha256: &dyn Fn(&[u8]) -> String,
-) -> Vec<KDocument> {
+) -> Vec<SailDocument> {
     let mut std = Sections {
         library: "std".to_owned(),
         ..Default::default()
@@ -222,7 +226,7 @@ pub fn k_documents<'db>(
             })
             .collect::<Vec<_>>();
         let head = vec![
-            ("format", s("solcore.k/1")),
+            ("format", s(SailDocument::FORMAT)),
             ("library", s(&sections.library)),
             (
                 "compiler",
@@ -270,7 +274,7 @@ pub fn k_documents<'db>(
         text.push_str("}\n");
 
         hashes.insert(sections.library.clone(), hash.clone());
-        documents.push(KDocument {
+        documents.push(SailDocument {
             library: sections.library,
             text,
             hash,
@@ -460,7 +464,7 @@ impl<'db> Writer<'db> {
         }
     }
 
-    fn ty(&self, ty: Ty<'db>) -> R<KJson> {
+    fn ty(&self, ty: Ty<'db>) -> R<SailJson> {
         let db = self.db();
         let builtin = |name: &str| Ok(o(vec![("builtin", s(name))]));
         match ty.kind(db) {
@@ -506,14 +510,14 @@ impl<'db> Writer<'db> {
         }
     }
 
-    fn tys(&self, tys: &[Ty<'db>]) -> R<KJson> {
+    fn tys(&self, tys: &[Ty<'db>]) -> R<SailJson> {
         Ok(a(tys
             .iter()
             .map(|ty| self.ty(*ty))
             .collect::<R<Vec<_>>>()?))
     }
 
-    fn pred(&self, pred: Pred<'db>) -> R<KJson> {
+    fn pred(&self, pred: Pred<'db>) -> R<SailJson> {
         let db = self.db();
         match pred.kind(db) {
             PredKind::InClass { class, main, args } => Ok(o(vec![
@@ -532,14 +536,14 @@ impl<'db> Writer<'db> {
         }
     }
 
-    fn preds(&self, preds: &[Pred<'db>]) -> R<KJson> {
+    fn preds(&self, preds: &[Pred<'db>]) -> R<SailJson> {
         Ok(a(preds
             .iter()
             .map(|pred| self.pred(*pred))
             .collect::<R<Vec<_>>>()?))
     }
 
-    fn origin(&self, def: DefId<'db>) -> KJson {
+    fn origin(&self, def: DefId<'db>) -> SailJson {
         match self.generated.get(&def) {
             None | Some((GeneratedOriginKind::ContractConstructorInit, _)) => {}
             Some((kind, contract)) => {
@@ -559,7 +563,7 @@ impl<'db> Writer<'db> {
         )])
     }
 
-    fn type_var_names(&self, vars: &[hir_nameres::TypeVarBinding<'db>]) -> KJson {
+    fn type_var_names(&self, vars: &[hir_nameres::TypeVarBinding<'db>]) -> SailJson {
         a(vars
             .iter()
             .map(|var| s(ident_text(self.db(), &var.name)))
@@ -620,7 +624,7 @@ impl<'db> Writer<'db> {
         module: Module<'db>,
         adt: AdtDef<'db>,
         inherited: &[hir_nameres::TypeVarBinding<'db>],
-    ) -> KJson {
+    ) -> SailJson {
         let db = self.db();
         let def = adt.def_id_value(db);
         let mut type_vars = inherited.to_vec();
@@ -649,7 +653,7 @@ impl<'db> Writer<'db> {
         module: Module<'db>,
         adt: AdtDef<'db>,
         type_vars: &[hir_nameres::TypeVarBinding<'db>],
-    ) -> R<KJson> {
+    ) -> R<SailJson> {
         let db = self.db();
         let Some(resolution) = self.driver.try_module_resolution(module) else {
             return refuse("a module without name resolution");
@@ -683,7 +687,7 @@ impl<'db> Writer<'db> {
         Ok(a(ctors))
     }
 
-    fn class(&mut self, module: Module<'db>, class: hir::ast::item::ClassDef<'db>) -> KJson {
+    fn class(&mut self, module: Module<'db>, class: hir::ast::item::ClassDef<'db>) -> SailJson {
         let db = self.db();
         let def = class.def_id_value(db);
         let class_vars = type_var_bindings(def, class.type_var_elems(db));
@@ -703,7 +707,7 @@ impl<'db> Writer<'db> {
         module: Module<'db>,
         class: hir::ast::item::ClassDef<'db>,
         class_vars: &[hir_nameres::TypeVarBinding<'db>],
-    ) -> R<Vec<(&'static str, KJson)>> {
+    ) -> R<Vec<(&'static str, SailJson)>> {
         let db = self.db();
         let Some(resolution) = self.driver.try_module_resolution(module) else {
             return refuse("a module without name resolution");
@@ -846,8 +850,8 @@ impl<'db> Writer<'db> {
         def: DefId<'db>,
         scheme: hir_ty::TyScheme<'db>,
         args: &[Ty<'db>],
-        evidence: Vec<KJson>,
-    ) -> R<KJson> {
+        evidence: Vec<SailJson>,
+    ) -> R<SailJson> {
         let db = self.db();
         let name = self.def_name(def);
         if args.len() != scheme.binder_count(db) as usize {
@@ -924,7 +928,7 @@ impl<'db> Writer<'db> {
         module: Module<'db>,
         tys: &[Ty<'db>],
         index: usize,
-    ) -> R<(KJson, KJson)> {
+    ) -> R<(SailJson, SailJson)> {
         let db = self.db();
         let word = Ty::word(db);
         let offset_ty = tys[..index].iter().rev().fold(Ty::unit(db), |tail, head| {
@@ -986,7 +990,7 @@ impl<'db> Writer<'db> {
         ))
     }
 
-    fn ctor_node(&self, adt: DefId<'db>, index: usize, ty: KJson) -> KJson {
+    fn ctor_node(&self, adt: DefId<'db>, index: usize, ty: SailJson) -> SailJson {
         let db = self.db();
         let name = self
             .driver
@@ -1011,7 +1015,7 @@ impl<'db> Writer<'db> {
         module: Module<'db>,
         contract: ContractDef<'db>,
         sections: &mut Sections,
-    ) -> KJson {
+    ) -> SailJson {
         let db = self.db();
         let def = contract.def_id_value(db);
         let name = self.def_name(def);
@@ -1089,7 +1093,7 @@ impl<'db> Writer<'db> {
                         ("function", s(self.def_name(method.def))),
                         ("selector", s(method.selector.to_hex())),
                         ("signature", s(&method.signature)),
-                        ("payable", KJson::Bool(method.payable)),
+                        ("payable", SailJson::Bool(method.payable)),
                     ])
                 })
                 .collect()),
@@ -1097,7 +1101,11 @@ impl<'db> Writer<'db> {
         o(members)
     }
 
-    fn instance_supers(&self, module: Module<'db>, info: &driver::InstanceInfo<'db>) -> R<KJson> {
+    fn instance_supers(
+        &self,
+        module: Module<'db>,
+        info: &driver::InstanceInfo<'db>,
+    ) -> R<SailJson> {
         let db = self.db();
         let goals = hir_ty::solver::declared_superclass_predicates(db, info.head)
             .ok_or("a superclass without its trait declaration")?;
@@ -1148,7 +1156,7 @@ impl<'db> Writer<'db> {
         Ok(a(supers))
     }
 
-    fn instance(&mut self, module: Module<'db>, instance: InstanceDef<'db>) -> KJson {
+    fn instance(&mut self, module: Module<'db>, instance: InstanceDef<'db>) -> SailJson {
         let db = self.db();
         let def = instance.def_id_value(db);
         let type_vars = type_var_bindings(def, instance.type_var_elems(db));
@@ -1171,7 +1179,7 @@ impl<'db> Writer<'db> {
         if let Err(reason) = declaration {
             members.push(("refused", s(reason)));
         }
-        members.push(("default", KJson::Bool(instance.default_kw(db).is_some())));
+        members.push(("default", SailJson::Bool(instance.default_kw(db).is_some())));
         members.push((
             "methods",
             a(instance
@@ -1189,7 +1197,7 @@ impl<'db> Writer<'db> {
         o(members)
     }
 
-    fn function(&mut self, def: DefId<'db>, sections: &mut Sections) -> KJson {
+    fn function(&mut self, def: DefId<'db>, sections: &mut Sections) -> SailJson {
         let name = self.def_name(def);
         let mut members = vec![("name", s(&name)), ("origin", self.origin(def))];
         let Some(info) = self.driver.functions.get(&def).cloned() else {
@@ -1219,7 +1227,7 @@ impl<'db> Writer<'db> {
     fn function_parts(
         &mut self,
         info: &FunctionInfo<'db>,
-    ) -> (Vec<(&'static str, KJson)>, R<Option<KJson>>) {
+    ) -> (Vec<(&'static str, SailJson)>, R<Option<SailJson>>) {
         let db = self.db();
         let mut parts = vec![("typeParams", self.type_var_names(&info.type_vars))];
         let Some(lowered) = self.driver.try_lower_normalized_function(info) else {
@@ -1250,7 +1258,7 @@ impl<'db> Writer<'db> {
                         ("ty", self.ty(*ty)?),
                         (
                             "comptime",
-                            KJson::Bool(param_comptime(param) || ty_is_comptime(db, *ty)),
+                            SailJson::Bool(param_comptime(param) || ty_is_comptime(db, *ty)),
                         ),
                     ]))
                 })
@@ -1295,7 +1303,7 @@ impl<'db> Writer<'db> {
         body: FuncBody<'db>,
         lowered: &LoweredFunction<'db>,
         givens: Vec<Pred<'db>>,
-    ) -> R<KJson> {
+    ) -> R<SailJson> {
         let db = self.db();
         let Some(body_map) = self.driver.body_resolution_for(body).cloned() else {
             return refuse("a body without name resolution");
@@ -1360,10 +1368,10 @@ struct BodyWriter<'a, 'db> {
     locals: FxHashMap<LocalKey<'db>, usize>,
     /// The places kept by the assignments being written: the target's span,
     /// the place's type and the local that holds it.
-    places: Vec<(Span<'db>, Ty<'db>, KJson)>,
+    places: Vec<(Span<'db>, Ty<'db>, SailJson)>,
 }
 
-fn node(kind: &str, members: Vec<(&str, KJson)>) -> KJson {
+fn node(kind: &str, members: Vec<(&str, SailJson)>) -> SailJson {
     let mut all = vec![("k", s(kind))];
     all.extend(members);
     o(all)
@@ -1499,7 +1507,7 @@ impl<'a, 'db> BodyEvidence<'a, 'db> {
         }
     }
 
-    fn evidence(&self, evidence: &LogicalEvidence<'db>) -> R<KJson> {
+    fn evidence(&self, evidence: &LogicalEvidence<'db>) -> R<SailJson> {
         let db = self.db();
         match evidence {
             LogicalEvidence::Instance {
@@ -1549,7 +1557,7 @@ impl<'a, 'db> BodyEvidence<'a, 'db> {
         }
     }
 
-    fn evidences(&self, evidence: &[LogicalEvidence<'db>]) -> R<KJson> {
+    fn evidences(&self, evidence: &[LogicalEvidence<'db>]) -> R<SailJson> {
         Ok(a(evidence
             .iter()
             .map(|evidence| self.evidence(evidence))
@@ -1586,7 +1594,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         }
     }
 
-    fn evidence(&self, evidence: &LogicalEvidence<'db>) -> R<KJson> {
+    fn evidence(&self, evidence: &LogicalEvidence<'db>) -> R<SailJson> {
         BodyEvidence {
             w: self.w,
             givens: &self.givens,
@@ -1596,7 +1604,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
 
     /// A literal's evidence, when it is not the builtin trait's at a builtin
     /// type: there the literal is the value.
-    fn literal_via(&self, evidence: Option<&LogicalEvidence<'db>>) -> R<Option<KJson>> {
+    fn literal_via(&self, evidence: Option<&LogicalEvidence<'db>>) -> R<Option<SailJson>> {
         let db = self.db();
         match evidence {
             None => Ok(None),
@@ -1656,7 +1664,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         expr: Id<Expr<'db>>,
         def: DefId<'db>,
         found: &[(Pred<'db>, LogicalEvidence<'db>)],
-    ) -> R<KJson> {
+    ) -> R<SailJson> {
         let db = self.db();
         let scheme = module_id_for_source_file(db, def.file(db))
             .and_then(|module| hir_ty::function_scheme(db, module, def))
@@ -1696,8 +1704,8 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         class: Option<DefId<'db>>,
         method: &str,
         found: &[(Pred<'db>, LogicalEvidence<'db>)],
-        ty: KJson,
-    ) -> R<KJson> {
+        ty: SailJson,
+    ) -> R<SailJson> {
         let db = self.db();
         let Some(((pred, dictionary), own)) = found.split_first() else {
             return refuse("a use of a method without evidence");
@@ -1728,7 +1736,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         ))
     }
 
-    fn fn_ty(&self, params: Vec<Ty<'db>>, ret: Ty<'db>) -> R<KJson> {
+    fn fn_ty(&self, params: Vec<Ty<'db>>, ret: Ty<'db>) -> R<SailJson> {
         self.w.ty(Ty::function(self.db(), params, ret))
     }
 
@@ -1752,8 +1760,8 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         name: &str,
         body: FuncBody<'db>,
         expr: Id<Expr<'db>>,
-        callee_ty: KJson,
-    ) -> R<KJson> {
+        callee_ty: SailJson,
+    ) -> R<SailJson> {
         match self.lookup_operator_function(name) {
             Some(hir_nameres::Resolution::Def {
                 def,
@@ -1767,7 +1775,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         }
     }
 
-    fn local_ref(&mut self, key: LocalKey<'db>, name: &str, ty: KJson) -> KJson {
+    fn local_ref(&mut self, key: LocalKey<'db>, name: &str, ty: SailJson) -> SailJson {
         node(
             "local",
             vec![("local", n(self.local(key))), ("name", s(name)), ("ty", ty)],
@@ -1779,8 +1787,8 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         &mut self,
         resolution: &hir_nameres::Resolution<'db>,
         name: &str,
-        ty: KJson,
-    ) -> Option<KJson> {
+        ty: SailJson,
+    ) -> Option<SailJson> {
         match resolution {
             hir_nameres::Resolution::Local(hir_nameres::LocalBinding::Let { body, stmt }) => {
                 Some(self.local_ref(LocalKey::Let(*body, *stmt), name, ty))
@@ -1803,7 +1811,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         }
     }
 
-    fn ctor_ref(&self, adt: DefId<'db>, index: hir_nameres::CtorIndex, ty: KJson) -> KJson {
+    fn ctor_ref(&self, adt: DefId<'db>, index: hir_nameres::CtorIndex, ty: SailJson) -> SailJson {
         let db = self.db();
         let name = self
             .w
@@ -1842,7 +1850,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         resolution: Option<hir_nameres::Resolution<'db>>,
         name: &str,
         sem_ty: Ty<'db>,
-    ) -> R<KJson> {
+    ) -> R<SailJson> {
         let db = self.db();
         let ty = self.w.ty(sem_ty)?;
         let Some(resolution) = resolution else {
@@ -1929,7 +1937,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
 
     /// A call of the generated function that returns a field's place, with
     /// the place's type and the field's name.
-    fn field_ref(&self, field: hir_nameres::FieldId<'db>) -> R<(KJson, Ty<'db>, String)> {
+    fn field_ref(&self, field: hir_nameres::FieldId<'db>) -> R<(SailJson, Ty<'db>, String)> {
         let db = self.db();
         let (module, contract) = self.w.contract_of(field.contract)?;
         let tys = self.w.field_tys(module, contract)?;
@@ -1963,7 +1971,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
 
     /// The method of std's trait `class` that a read or a write of a field
     /// stands for, with the evidence solved where it is written.
-    fn field_method(&self, class: &str, method: &str, callee_ty: Ty<'db>) -> R<KJson> {
+    fn field_method(&self, class: &str, method: &str, callee_ty: Ty<'db>) -> R<SailJson> {
         let class = self.w.std_class(class)?;
         let pred = self.w.method_pred(class, method, callee_ty)?;
         let evidence = self.w.solve(self.env, pred)?;
@@ -2010,7 +2018,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         &mut self,
         body: FuncBody<'db>,
         expr: Id<Expr<'db>>,
-    ) -> R<(KJson, Ty<'db>)> {
+    ) -> R<(SailJson, Ty<'db>)> {
         let db = self.db();
         if let Some(hir_nameres::Resolution::Field(field)) = self.resolution(body, expr) {
             let (place, place_ty, _) = self.field_ref(field)?;
@@ -2026,7 +2034,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
     }
 
     /// Instantiate a synthetic reference, which has no callee expression in HIR.
-    fn synthetic_std_function(&self, name: &str, callee_ty: Ty<'db>) -> R<KJson> {
+    fn synthetic_std_function(&self, name: &str, callee_ty: Ty<'db>) -> R<SailJson> {
         let db = self.db();
         let Some(def) = self
             .w
@@ -2068,7 +2076,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         &mut self,
         body: FuncBody<'db>,
         expr: Id<Expr<'db>>,
-    ) -> R<(KJson, Ty<'db>)> {
+    ) -> R<(SailJson, Ty<'db>)> {
         let db = self.db();
         let target = body.exprs(db).get(expr);
         let ExprKind::Index { base, index } = &target.kind else {
@@ -2110,7 +2118,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         body: FuncBody<'db>,
         lhs: Id<Expr<'db>>,
         rhs: Id<Expr<'db>>,
-    ) -> R<KJson> {
+    ) -> R<SailJson> {
         let db = self.db();
         let (place, place_ty) = self.storage_index_place(body, lhs)?;
         let kept = self.local(LocalKey::Place(body, lhs));
@@ -2146,7 +2154,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                 ("name", s("$place")),
                 ("ty", kept_ty),
                 ("init", place),
-                ("comptime", KJson::Bool(false)),
+                ("comptime", SailJson::Bool(false)),
             ],
         );
         let block = node(
@@ -2200,8 +2208,8 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         id: Id<Expr<'db>>,
         callee: Id<Expr<'db>>,
         args: &[Id<Expr<'db>>],
-        ty: KJson,
-    ) -> R<KJson> {
+        ty: SailJson,
+    ) -> R<SailJson> {
         let db = self.db();
         if let Some(proof) = self.index.string_coercion_evidence.get(&(body, id)) {
             // Inference attaches Str.fromString at the expected result type to concatLit.
@@ -2326,7 +2334,13 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         Ok(node("call", members))
     }
 
-    fn pair(&self, head: KJson, head_ty: Ty<'db>, tail: KJson, tail_ty: Ty<'db>) -> R<KJson> {
+    fn pair(
+        &self,
+        head: SailJson,
+        head_ty: Ty<'db>,
+        tail: SailJson,
+        tail_ty: Ty<'db>,
+    ) -> R<SailJson> {
         let db = self.db();
         let pair_ty = Ty::named(
             db,
@@ -2353,7 +2367,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
     }
 
     /// A tuple as nested pairs, with its type.
-    fn tuple(&mut self, body: FuncBody<'db>, elems: &[Id<Expr<'db>>]) -> R<(KJson, Ty<'db>)> {
+    fn tuple(&mut self, body: FuncBody<'db>, elems: &[Id<Expr<'db>>]) -> R<(SailJson, Ty<'db>)> {
         let db = self.db();
         match elems.split_first() {
             None => Ok((
@@ -2405,7 +2419,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         Some((user.def, index))
     }
 
-    fn expr(&mut self, body: FuncBody<'db>, id: Id<Expr<'db>>) -> R<KJson> {
+    fn expr(&mut self, body: FuncBody<'db>, id: Id<Expr<'db>>) -> R<SailJson> {
         let db = self.db();
         let expr = body.exprs(db).get(id);
         let sem_ty = self.sem_ty(body, id)?;
@@ -2438,7 +2452,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
             }
             ExprKind::Call { callee, args } => self.call(body, id, *callee, args, ty),
             ExprKind::DotCtor { args, .. } => {
-                let callee_ty = |this: &Self| -> R<KJson> {
+                let callee_ty = |this: &Self| -> R<SailJson> {
                     let params = args
                         .iter()
                         .map(|arg| this.sem_ty(body, *arg))
@@ -2490,7 +2504,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                 let rhs_ty = self.sem_ty(body, *rhs)?;
                 let left = self.expr(body, *lhs)?;
                 let right = self.expr(body, *rhs)?;
-                let bool_lit = |this: &Self, value: &str| -> R<KJson> {
+                let bool_lit = |this: &Self, value: &str| -> R<SailJson> {
                     Ok(node(
                         "builtinCtor",
                         vec![("name", s(value)), ("ty", this.w.ty(Ty::bool(db))?)],
@@ -2711,7 +2725,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         }
     }
 
-    fn pat(&mut self, body: FuncBody<'db>, id: Id<Pat<'db>>) -> R<KJson> {
+    fn pat(&mut self, body: FuncBody<'db>, id: Id<Pat<'db>>) -> R<SailJson> {
         let db = self.db();
         let pat = body.pats(db).get(id);
         let sem_ty = match self.index.pat_tys.get(&(body, id)) {
@@ -2720,7 +2734,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         };
         let ty = self.w.ty(sem_ty)?;
         let resolution = self.index.pat_resolutions.get(&(body, id)).cloned();
-        let args = |this: &mut Self, args: &[Id<Pat<'db>>]| -> R<KJson> {
+        let args = |this: &mut Self, args: &[Id<Pat<'db>>]| -> R<SailJson> {
             Ok(a(args
                 .iter()
                 .map(|arg| this.pat(body, *arg))
@@ -2792,18 +2806,18 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         &self,
         adt: DefId<'db>,
         index: hir_nameres::CtorIndex,
-        args: KJson,
-        ty: KJson,
-    ) -> KJson {
-        let KJson::Obj(mut members) = self.ctor_ref(adt, index, ty) else {
+        args: SailJson,
+        ty: SailJson,
+    ) -> SailJson {
+        let SailJson::Obj(mut members) = self.ctor_ref(adt, index, ty) else {
             unreachable!("a constructor is written as an object");
         };
         members.insert(members.len() - 1, ("args".to_owned(), args));
-        KJson::Obj(members)
+        SailJson::Obj(members)
     }
 
     /// A tuple pattern as nested pairs, with its type.
-    fn tuple_pat(&mut self, body: FuncBody<'db>, elems: &[Id<Pat<'db>>]) -> R<(KJson, Ty<'db>)> {
+    fn tuple_pat(&mut self, body: FuncBody<'db>, elems: &[Id<Pat<'db>>]) -> R<(SailJson, Ty<'db>)> {
         let db = self.db();
         let pat_ty = |this: &Self, pat: Id<Pat<'db>>| match this.index.pat_tys.get(&(body, pat)) {
             Some(ty) => Ok(*ty),
@@ -2846,14 +2860,14 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         }
     }
 
-    fn stmts(&mut self, body: FuncBody<'db>, stmts: &[Id<Stmt<'db>>]) -> R<Vec<KJson>> {
+    fn stmts(&mut self, body: FuncBody<'db>, stmts: &[Id<Stmt<'db>>]) -> R<Vec<SailJson>> {
         stmts.iter().map(|stmt| self.stmt(body, *stmt)).collect()
     }
 
     /// The statements of a branch, a loop's body or an arm. The source's
     /// braces are a block of their own in the tree; a region that is one
     /// block is written as that block's statements.
-    fn region(&mut self, body: FuncBody<'db>, stmts: &[Id<Stmt<'db>>]) -> R<Vec<KJson>> {
+    fn region(&mut self, body: FuncBody<'db>, stmts: &[Id<Stmt<'db>>]) -> R<Vec<SailJson>> {
         if let [only] = stmts
             && let StmtKind::Block { body: inner } = &body.stmts(self.db()).get(*only).kind
         {
@@ -2862,7 +2876,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         self.stmts(body, stmts)
     }
 
-    fn stmt(&mut self, body: FuncBody<'db>, id: Id<Stmt<'db>>) -> R<KJson> {
+    fn stmt(&mut self, body: FuncBody<'db>, id: Id<Stmt<'db>>) -> R<SailJson> {
         let db = self.db();
         let stmt = body.stmts(db).get(id);
         match &stmt.kind {
@@ -2893,7 +2907,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                 }
                 members.push((
                     "comptime",
-                    KJson::Bool(
+                    SailJson::Bool(
                         comptime.is_some()
                             || ty_is_comptime(db, sem_ty)
                             || self.index.comptime_let_stmts.contains(&(body, id)),
@@ -3059,7 +3073,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
 
     /// What a name in assembly is: a local or a parameter of the function,
     /// or a name of the assembly's own.
-    fn yul_name(&mut self, name: &SpannedElem<'db, Ident<'db>>) -> Vec<(&'static str, KJson)> {
+    fn yul_name(&mut self, name: &SpannedElem<'db, Ident<'db>>) -> Vec<(&'static str, SailJson)> {
         let db = self.db();
         let text = ident_text(db, name);
         match self.assembly.get(&name.span(db)).cloned() {
@@ -3091,18 +3105,18 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         }
     }
 
-    fn yul_names(&mut self, names: &[SpannedElem<'db, Ident<'db>>]) -> KJson {
+    fn yul_names(&mut self, names: &[SpannedElem<'db, Ident<'db>>]) -> SailJson {
         a(names.iter().map(|name| o(self.yul_name(name))).collect())
     }
 
-    fn yul_stmts(&mut self, stmts: &[YulStmt<'db>], functions: &[String]) -> R<Vec<KJson>> {
+    fn yul_stmts(&mut self, stmts: &[YulStmt<'db>], functions: &[String]) -> R<Vec<SailJson>> {
         stmts
             .iter()
             .map(|stmt| self.yul_stmt(stmt, functions))
             .collect()
     }
 
-    fn yul_stmt(&mut self, stmt: &YulStmt<'db>, functions: &[String]) -> R<KJson> {
+    fn yul_stmt(&mut self, stmt: &YulStmt<'db>, functions: &[String]) -> R<SailJson> {
         let db = self.db();
         Ok(match &stmt.kind {
             YulStmtKind::Block(body) => {
@@ -3194,7 +3208,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         })
     }
 
-    fn yul_expr(&mut self, expr: &YulExpr<'db>, functions: &[String]) -> R<KJson> {
+    fn yul_expr(&mut self, expr: &YulExpr<'db>, functions: &[String]) -> R<SailJson> {
         let db = self.db();
         Ok(match &expr.kind {
             YulExprKind::Lit(lit) => yul_lit(lit)?,
@@ -3233,13 +3247,13 @@ fn string_value(text: &str) -> R<String> {
     }
 }
 
-fn yul_lit(lit: &YulLitKind) -> R<KJson> {
+fn yul_lit(lit: &YulLitKind) -> R<SailJson> {
     Ok(match lit {
         YulLitKind::Number(text) | YulLitKind::Hex(text) => {
             node("lit", vec![("int", s(decimal(text)?))])
         }
         YulLitKind::String(text) => node("str", vec![("value", s(string_value(text)?))]),
-        YulLitKind::Bool(value) => node("bool", vec![("value", KJson::Bool(*value))]),
+        YulLitKind::Bool(value) => node("bool", vec![("value", SailJson::Bool(*value))]),
         YulLitKind::Error => return refuse("assembly that did not parse"),
     })
 }

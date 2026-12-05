@@ -8,8 +8,8 @@ use crate::{
     db::DriverDb,
     diagnostics::{apply_warning_policy, render_diagnostics},
     emit::{
-        BackendFailure, k_documents, maybe_emit_abi_outputs, maybe_emit_backend_outputs,
-        maybe_emit_k_outputs,
+        BackendFailure, maybe_emit_abi_outputs, maybe_emit_backend_outputs,
+        maybe_emit_sail_outputs, sail_documents,
     },
     modules::load_reachable_modules,
     paths::{
@@ -165,7 +165,7 @@ pub(crate) fn run_compiler() {
     }
     if !has_errors {
         if let Some(build) = proof_build {
-            match k_documents(&db, entry_file, &args).and_then(|docs| build.run(docs)) {
+            match sail_documents(&db, entry_file, &args).and_then(|docs| build.run(docs)) {
                 Ok(code) => std::process::exit(code),
                 Err(message) => {
                     eprintln!("{message}");
@@ -180,7 +180,7 @@ pub(crate) fn run_compiler() {
                 std::process::exit(1);
             }
         }
-        if let Err(message) = maybe_emit_k_outputs(&db, entry_file, &args) {
+        if let Err(message) = maybe_emit_sail_outputs(&db, entry_file, &args) {
             eprintln!("{message}");
             std::process::exit(1);
         }

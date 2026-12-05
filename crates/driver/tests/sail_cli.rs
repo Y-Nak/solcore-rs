@@ -8,8 +8,30 @@ use std::{
 use dir_test::{Fixture, dir_test};
 use serde_json::Value;
 
-#[path = "support/kdoc.rs"]
-mod kdoc;
+#[path = "support/sail.rs"]
+mod sail;
+
+#[test]
+fn only_the_current_flag_emits_sail_documents() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("main.sol");
+    fs::write(&entry, "pragma solcore;\n").unwrap();
+    let previous_flag = concat!("--emit-", "k");
+    let output = Command::new(env!("CARGO_BIN_EXE_solcore"))
+        .arg(previous_flag)
+        .arg(&entry)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains(&format!("unknown option `{previous_flag}`"))
+    );
+    let docs = emit_sail_documents(&entry);
+    let main: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
+    assert_eq!(main["format"], "solcore.sail/1");
+}
 
 #[test]
 fn ownable_matches_golden_documents() {
@@ -38,11 +60,11 @@ function concrete(x: Rep<word>) returns (Choice<word>) { return Generic.to(x); }
     let library = concat!(
         "shapes=",
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/kdoc/generic"
+        "/tests/fixtures/sail/generic"
     );
-    let docs = emit_k_with_args(&entry, &["--lib", library]);
-    check_documents(&docs, None);
-    let shapes: Value = serde_json::from_str(&docs["shapes.k.json"]).unwrap();
+    let docs = emit_sail_with_args(&entry, &["--lib", library]);
+    checsail_documents(&docs, None);
+    let shapes: Value = serde_json::from_str(&docs["shapes.sail.json"]).unwrap();
     let impls = shapes["impls"].as_array().unwrap();
     // The other ADTs have zero constructors or an explicit opt-out.
     assert_eq!(impls.len(), 1);
@@ -70,7 +92,7 @@ function concrete(x: Rep<word>) returns (Choice<word>) { return Generic.to(x); }
             assert_eq!(generated[key], source[key], "{method} {key}");
         }
     }
-    let main: Value = serde_json::from_str(&docs["main.k.json"]).unwrap();
+    let main: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
     assert_eq!(main["impls"], serde_json::json!([]));
     for (name, ty) in [
         ("convert", serde_json::json!({"var": 0})),
@@ -91,7 +113,7 @@ function concrete(x: Rep<word>) returns (Choice<word>) { return Generic.to(x); }
 
 #[test]
 fn std_definitions_and_intrinsic_bodies_are_complete() {
-    let doc: Value = serde_json::from_str(include_str!("fixtures/kdoc/std.k.json")).unwrap();
+    let doc: Value = serde_json::from_str(include_str!("fixtures/sail/std.sail.json")).unwrap();
     let refused: Vec<_> = ["adts", "traits", "impls", "functions", "contracts"]
         .iter()
         .flat_map(|section| doc[section].as_array().unwrap())
@@ -152,9 +174,9 @@ impl<t> Both<t, t> where t: Parent {}
 "#,
     )
     .unwrap();
-    let docs = emit_k_documents(&entry);
-    check_documents(&docs, None);
-    let main: Value = serde_json::from_str(&docs["main.k.json"]).unwrap();
+    let docs = emit_sail_documents(&entry);
+    checsail_documents(&docs, None);
+    let main: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
     let functions = main["functions"].as_array().unwrap();
     let function = |name| functions.iter().find(|f| f["name"] == name).unwrap();
     let project = &function("main:main.readLength")["body"][0]["value"];
@@ -175,8 +197,8 @@ impl<t> Both<t, t> where t: Parent {}
 fn function_values_keep_type_arguments_that_appear_only_in_constraints() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../specialize/tests/fixtures/function_value_evidence/main.sol");
-    let docs = emit_k_documents(&input);
-    let main: Value = serde_json::from_str(&docs["main.k.json"]).unwrap();
+    let docs = emit_sail_documents(&input);
+    let main: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
     for (caller, expected) in [
         (
             "main:a.localA",
@@ -204,7 +226,7 @@ fn function_values_keep_type_arguments_that_appear_only_in_constraints() {
 }
 
 #[test]
-fn unreachable_std_errors_and_warnings_stop_k_emission() {
+fn unreachable_std_errors_and_warnings_stop_sail_emission() {
     let dir = tempfile::tempdir().unwrap();
     let std_root = dir.path().join("std");
     fs::create_dir_all(std_root.join("nested")).unwrap();
@@ -252,23 +274,24 @@ fn unreachable_std_errors_and_warnings_stop_k_emission() {
             .arg(&entry)
             .current_dir(dir.path());
         assert!(cli.output().unwrap().status.success());
-        let output = cli.arg("--emit-k").output().unwrap();
+        let output = cli.arg("--emit-sail").output().unwrap();
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(!output.status.success());
         assert!(
-            error.contains("cannot emit K for std.nested.broken") && error.contains(expected),
+            error.contains("cannot emit SAIL document for std.nested.broken")
+                && error.contains(expected),
             "{error}"
         );
-        assert!(!dir.path().join("std.k.json").exists());
-        assert!(!dir.path().join("main.k.json").exists());
+        assert!(!dir.path().join("std.sail.json").exists());
+        assert!(!dir.path().join("main.sail.json").exists());
     }
 }
 
 #[dir_test(dir: "$CARGO_MANIFEST_DIR/../../tests/e2e", glob: "**/main.sol")]
-fn k_documents_are_well_formed(fixture: Fixture<&str>) {
-    let docs = emit_k_documents(Path::new(fixture.path()));
+fn sail_documents_are_well_formed(fixture: Fixture<&str>) {
+    let docs = emit_sail_documents(Path::new(fixture.path()));
     assert!(
-        docs["std.k.json"] == include_str!("fixtures/kdoc/std.k.json"),
+        docs["std.sail.json"] == include_str!("fixtures/sail/std.sail.json"),
         "{} emitted a different std document",
         fixture.path()
     );
@@ -276,7 +299,7 @@ fn k_documents_are_well_formed(fixture: Fixture<&str>) {
     let unresolved = Path::new(fixture.path())
         .ends_with("superclass-default-across-modules/main.sol")
         .then_some("main:lib.impl#B<Box($0)>");
-    check_documents(&docs, unresolved);
+    checsail_documents(&docs, unresolved);
 }
 
 #[test]
@@ -295,19 +318,19 @@ contract Example {
 ",
     )
     .unwrap();
-    let docs = emit_k_documents(&entry);
-    assert!(docs["main.k.json"].contains(r#""k":"fn","name":"std:std.lidx""#));
-    check_documents(&docs, None);
+    let docs = emit_sail_documents(&entry);
+    assert!(docs["main.sail.json"].contains(r#""k":"fn","name":"std:std.lidx""#));
+    checsail_documents(&docs, None);
 }
 
-fn check_documents(docs: &BTreeMap<String, String>, unresolved: Option<&str>) {
+fn checsail_documents(docs: &BTreeMap<String, String>, unresolved: Option<&str>) {
     let docs: BTreeMap<_, _> = docs
         .iter()
         .map(|(file, text)| {
             let doc: Value = serde_json::from_str(text)
                 .unwrap_or_else(|err| panic!("{file} is invalid JSON: {err}"));
-            let library = kdoc::string(&doc["library"]);
-            assert_eq!(file, &format!("{library}.k.json"));
+            let library = sail::string(&doc["library"]);
+            assert_eq!(file, &format!("{library}.sail.json"));
             (library.to_owned(), doc)
         })
         .collect();
@@ -315,30 +338,30 @@ fn check_documents(docs: &BTreeMap<String, String>, unresolved: Option<&str>) {
         .values()
         .flat_map(|doc| doc["impls"].as_array().unwrap())
         .filter(|imp| imp.get("refused").is_some())
-        .map(|imp| kdoc::string(&imp["name"]))
+        .map(|imp| sail::string(&imp["name"]))
         .collect();
     assert_eq!(
         refused,
         unresolved.into_iter().collect::<Vec<_>>(),
         "refused impls"
     );
-    kdoc::check_documents(&docs);
+    sail::checsail_documents(&docs);
 }
 
 fn check_golden_documents(fixture: &str) {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let input = manifest.join(format!("../../tests/e2e/{fixture}/main.sol"));
-    let docs = emit_k_documents(&input);
+    let docs = emit_sail_documents(&input);
     assert_eq!(
         docs.keys().collect::<Vec<_>>(),
-        ["main.k.json", "std.k.json"]
+        ["main.sail.json", "std.sail.json"]
     );
     for (file, actual) in docs {
-        let golden = manifest.join("tests/fixtures/kdoc");
-        let path = if file == "std.k.json" {
+        let golden = manifest.join("tests/fixtures/sail");
+        let path = if file == "std.sail.json" {
             golden.join(file)
         } else {
-            golden.join(format!("{fixture}.k.json"))
+            golden.join(format!("{fixture}.sail.json"))
         };
         let expected = fs::read_to_string(&path)
             .unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display()));
@@ -357,22 +380,22 @@ fn check_golden_documents(fixture: &str) {
     }
 }
 
-fn emit_k_documents(input: &Path) -> BTreeMap<String, String> {
-    emit_k_with_args(input, &[])
+fn emit_sail_documents(input: &Path) -> BTreeMap<String, String> {
+    emit_sail_with_args(input, &[])
 }
 
-fn emit_k_with_args(input: &Path, args: &[&str]) -> BTreeMap<String, String> {
-    let dir = tempfile::tempdir().expect("create K document output directory");
+fn emit_sail_with_args(input: &Path, args: &[&str]) -> BTreeMap<String, String> {
+    let dir = tempfile::tempdir().expect("create SAIL document output directory");
     let std_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../std");
     let output = Command::new(env!("CARGO_BIN_EXE_solcore-driver"))
-        .args(["--emit-k", "--color=never", "--std-root"])
+        .args(["--emit-sail", "--color=never", "--std-root"])
         .arg(std_root)
         .args(args)
         .arg("--output-dir")
         .arg(dir.path())
         .arg(input)
         .output()
-        .expect("run driver with --emit-k");
+        .expect("run driver with --emit-sail");
     assert!(
         output.status.success(),
         "{} exited with {}\nstdout:\n{}\nstderr:\n{}",
@@ -382,17 +405,17 @@ fn emit_k_with_args(input: &Path, args: &[&str]) -> BTreeMap<String, String> {
         String::from_utf8_lossy(&output.stderr),
     );
     let docs: BTreeMap<_, _> = fs::read_dir(dir.path())
-        .expect("list K documents")
+        .expect("list SAIL documents")
         .map(|entry| {
-            let entry = entry.expect("read K document directory entry");
+            let entry = entry.expect("read SAIL document directory entry");
             let file = entry.file_name().into_string().expect("UTF-8 filename");
-            assert!(file.ends_with(".k.json"), "unexpected output {file}");
-            let text = fs::read_to_string(entry.path()).expect("read K document");
+            assert!(file.ends_with(".sail.json"), "unexpected output {file}");
+            let text = fs::read_to_string(entry.path()).expect("read SAIL document");
             (file, text)
         })
         .collect();
     assert!(
-        docs.contains_key("main.k.json"),
+        docs.contains_key("main.sail.json"),
         "{} emitted no main document",
         input.display()
     );

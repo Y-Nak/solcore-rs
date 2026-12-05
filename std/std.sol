@@ -2363,7 +2363,7 @@ function abiArrayGet<t, t_decoded>(a: calldata<array<t>>, i: uint256) returns (t
 */
 
 pragma no-patterson-condition RVA, Assign;
-pragma no-coverage-condition MemberAccessProxy, LVA, RVA, CStructField, Assign;
+pragma no-coverage-condition MemberAccessProxy, LVA, RVA, Assign;
 pragma no-bounded-variable-condition LVA, RVA;
 
 // --- Storage ---
@@ -2513,7 +2513,6 @@ impl StorageType<address> {
 
 // -- structure fields (including contract fields)
 
-trait CStructField<self, fieldType, offsetType> {}
 enum StructField<structType, fieldSelector> {
     StructField(structType)
 }
@@ -2533,49 +2532,6 @@ function memberAccessBase<a, field, fieldType, storageType, offset>(x: MemberAcc
 // ------------------------------------------------------------------
 // Contract field access
 // ------------------------------------------------------------------
-
-impl<cxt, fieldSelector, loadType, offsetType, storageType> LVA<MemberAccessProxy<ContractStorage<cxt>, fieldSelector, loadType, offsetType>, storage<storageType>> where StructField<ContractStorage<cxt>, fieldSelector>: CStructField<storage<storageType>, offsetType>, offsetType: StorageSize, storage<storageType>: CanStore<loadType> {
-    function acc(x: MemberAccessProxy<ContractStorage<cxt>, fieldSelector, loadType, offsetType>) returns (storage<storageType>) {
-        let offset: word = StorageSize.size(@offsetType);
-        let syntaxValue11: storage<storageType> = storage(offset);
-        return syntaxValue11;
-    }
-}
-
-impl<cxt, fieldSelector, loadType, offsetType, storageType> RVA<MemberAccessProxy<ContractStorage<cxt>, fieldSelector, loadType, offsetType>, loadType> where StructField<ContractStorage<cxt>, fieldSelector>: CStructField<storage<storageType>, offsetType>, storage<storageType>: CanStore<loadType>, offsetType: StorageSize {
-    function acc(x: MemberAccessProxy<ContractStorage<cxt>, fieldSelector, loadType, offsetType>) returns (loadType) {
-        let offset: word = StorageSize.size(@offsetType);
-        let syntaxValue13: storage<storageType> = storage(offset);
-        let syntaxValue12: loadType = CanStore.load(syntaxValue13);
-        return syntaxValue12;
-    }
-}
-
-// TODO: structures other than contract context
-/*
-forall structType fieldSelector fieldType storageType offsetType
-  . StructField(structType, fieldSelector):CStructField(fieldType, offsetType)
-  , offsetType:StorageSize
-  => instance MemberAccessProxy(storage(structType), fieldSelector, fieldType,  offsetType):LVA(storage(fieldType)) {
-    function acc(x:MemberAccessProxy(storage(structType), fieldSelector, fieldType,  offsetType)) -> storage(fieldType) {
-        let ptr:word = Typedef.rep(memberAccessBase(x));
-        let size:word = StorageSize.size(Proxy:Proxy(offsetType));
-        return storage(ptr + size);
-    }
-}
-
-forall structType fieldSelector fieldType storageType offsetType
-  . StructField(structType, fieldSelector):CStructField(fieldType, offsetType)
-  , offsetType:StorageSize
-  , fieldType:StorageType
-  => instance MemberAccessProxy(storage(structType), fieldSelector, fieldType,  offsetType):RVA(fieldType) {
-    function acc(x:MemberAccessProxy(storage(structType), fieldSelector, fieldType,  offsetType)) -> fieldType {
-        let ptr:word = Typedef.rep(memberAccessBase(x));
-        let size:word = StorageSize.size(Proxy:Proxy(offsetType));
-        return CanStore.load(ptr + size);
-    }
-}
-*/
 
 enum ContractStorage<cxt> {
     ContractStorage(cxt)

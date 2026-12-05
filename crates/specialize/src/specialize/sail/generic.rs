@@ -1,5 +1,5 @@
-//! Write the solver's declaration-side Generic clauses. The specializer builds
-//! monomorphic code on demand; K needs the same match arms under the ADT binders.
+//! Write the solver's declaration-side Generic clauses. The SAIL document uses
+//! the specializer's match arms under the ADT binders.
 use super::*;
 
 fn std_generic<'db>(db: &'db dyn Db, pred: Pred<'db>) -> Option<Ty<'db>> {
@@ -18,7 +18,7 @@ impl<'db> Writer<'db> {
         format!("{}.impl#Generic", self.def_name(adt))
     }
 
-    pub(super) fn generic_evidence(&self, adt: DefId<'db>, pred: Pred<'db>) -> Option<R<KJson>> {
+    pub(super) fn generic_evidence(&self, adt: DefId<'db>, pred: Pred<'db>) -> Option<R<SailJson>> {
         let main = std_generic(self.db(), pred)?;
         Some(match main.kind(self.db()) {
             TyKind::Named {
@@ -78,7 +78,7 @@ impl<'db> Writer<'db> {
                         a(vec![o(vec![
                             ("name", s("x")),
                             ("ty", self.ty(param)?),
-                            ("comptime", KJson::Bool(false)),
+                            ("comptime", SailJson::Bool(false)),
                         ])]),
                     ));
                     entry.push(("ret", self.ty(ret)?));
@@ -106,7 +106,7 @@ impl<'db> Writer<'db> {
                 Err(reason) => entry.push(("refused", s(reason))),
             }
             entry.extend([
-                ("default", KJson::Bool(false)),
+                ("default", SailJson::Bool(false)),
                 ("methods", a(methods)),
                 ("origin", origin),
             ]);
@@ -119,7 +119,7 @@ impl<'db> Writer<'db> {
         plan: &hir_ty::DerivedGenericPlan<'db>,
         main: Ty<'db>,
         method: &str,
-    ) -> R<KJson> {
+    ) -> R<SailJson> {
         let db = self.db();
         let from = method == "from";
         let param = if from { main } else { plan.rep };
@@ -128,40 +128,44 @@ impl<'db> Writer<'db> {
             vec![("index", n(0)), ("name", s("x")), ("ty", self.ty(param)?)],
         );
         let mut next_local = 0;
-        let mut arm =
-            |ctor_index: u32, product, field_count: u32, depth: u32, wraps_inl: bool| -> R<KJson> {
-                // Arity matters: a single pair-valued field stays one pattern binder.
-                let types = products::product_fields_exact(db, product, field_count as usize)
-                    .ok_or("a Generic product inconsistent with its constructor arity")?;
-                let fields: Vec<_> = types
-                    .into_iter()
-                    .map(|ty| {
-                        let id = next_local;
-                        next_local += 1;
-                        Term {
-                            ty,
-                            kind: TermKind::Field(id),
-                        }
-                    })
-                    .collect();
-                let nominal = Term {
-                    ty: main,
-                    kind: TermKind::Adt(plan.adt, ctor_index as usize, fields.clone()),
-                };
-                let payload = Term::product(db, fields);
-                let rep = payload.wrap_sum(db, plan.rep, depth, wraps_inl)?;
-                let (pat, value) = if from { (nominal, rep) } else { (rep, nominal) };
-                Ok(o(vec![
-                    ("pats", a(vec![pat.write(self, true)?])),
-                    (
-                        "body",
-                        a(vec![node(
-                            "return",
-                            vec![("value", value.write(self, false)?)],
-                        )]),
-                    ),
-                ]))
+        let mut arm = |ctor_index: u32,
+                       product,
+                       field_count: u32,
+                       depth: u32,
+                       wraps_inl: bool|
+         -> R<SailJson> {
+            // Arity matters: a single pair-valued field stays one pattern binder.
+            let types = products::product_fields_exact(db, product, field_count as usize)
+                .ok_or("a Generic product inconsistent with its constructor arity")?;
+            let fields: Vec<_> = types
+                .into_iter()
+                .map(|ty| {
+                    let id = next_local;
+                    next_local += 1;
+                    Term {
+                        ty,
+                        kind: TermKind::Field(id),
+                    }
+                })
+                .collect();
+            let nominal = Term {
+                ty: main,
+                kind: TermKind::Adt(plan.adt, ctor_index as usize, fields.clone()),
             };
+            let payload = Term::product(db, fields);
+            let rep = payload.wrap_sum(db, plan.rep, depth, wraps_inl)?;
+            let (pat, value) = if from { (nominal, rep) } else { (rep, nominal) };
+            Ok(o(vec![
+                ("pats", a(vec![pat.write(self, true)?])),
+                (
+                    "body",
+                    a(vec![node(
+                        "return",
+                        vec![("value", value.write(self, false)?)],
+                    )]),
+                ),
+            ]))
+        };
         let arms = if from {
             plan.from_arms
                 .iter()
@@ -261,7 +265,7 @@ impl<'db> Term<'db> {
             .fold(self, |term, ty| Self::builtin("inr", ty, vec![term])))
     }
 
-    fn write(&self, w: &Writer<'db>, pattern: bool) -> R<KJson> {
+    fn write(&self, w: &Writer<'db>, pattern: bool) -> R<SailJson> {
         let ty = w.ty(self.ty)?;
         let (kind, mut members, children) = match &self.kind {
             TermKind::Field(id) => {
