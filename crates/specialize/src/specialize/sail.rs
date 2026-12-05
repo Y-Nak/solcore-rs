@@ -1426,8 +1426,12 @@ fn builtin_ctor(ctor: hir_nameres::BuiltinCtor) -> &'static str {
     }
 }
 
-/// A literal's value in decimal digits.
+/// The signed mathematical value before conversion by the literal's `Int` instance.
 fn decimal(text: &str) -> R<String> {
+    let (negative, text) = match text.strip_prefix('-') {
+        Some(magnitude) => (true, magnitude),
+        None => (false, text),
+    };
     let digits = text.replace('_', "");
     let (radix, digits) = match digits
         .strip_prefix("0x")
@@ -1458,6 +1462,9 @@ fn decimal(text: &str) -> R<String> {
     let mut out = limbs.pop().unwrap_or(0).to_string();
     for limb in limbs.iter().rev() {
         out.push_str(&format!("{limb:09}"));
+    }
+    if negative && out != "0" {
+        out.insert(0, '-');
     }
     Ok(out)
 }
