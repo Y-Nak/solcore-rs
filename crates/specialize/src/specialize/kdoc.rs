@@ -230,7 +230,7 @@ pub fn k_documents<'db>(
             ),
         ];
         let without_body = sections.functions.len() - sections.written;
-        let lists = vec![
+        let lists = [
             ("sources", sections.sources),
             ("depends", depends),
             ("adts", sections.adts),
@@ -261,7 +261,11 @@ pub fn k_documents<'db>(
                 text.push_str(&item.compact());
             }
             text.push_str(if items.is_empty() { "]" } else { "\n ]" });
-            text.push_str(if index + 1 == lists.len() { "\n" } else { ",\n" });
+            text.push_str(if index + 1 == lists.len() {
+                "\n"
+            } else {
+                ",\n"
+            });
         }
         text.push_str("}\n");
 
@@ -492,7 +496,10 @@ impl<'db> Writer<'db> {
                 Some((head, [])) => self.ty(*head),
                 Some((head, tail)) => Ok(o(vec![(
                     "pair",
-                    a(vec![self.ty(*head)?, self.ty(Ty::tuple(db, tail.to_vec()))?]),
+                    a(vec![
+                        self.ty(*head)?,
+                        self.ty(Ty::tuple(db, tail.to_vec()))?,
+                    ]),
                 )])),
             },
             TyKind::Comptime(inner) => Ok(o(vec![("comptime", self.ty(*inner)?)])),
@@ -921,11 +928,7 @@ impl<'db> Writer<'db> {
         let db = self.db();
         let word = Ty::word(db);
         let offset_ty = tys[..index].iter().rev().fold(Ty::unit(db), |tail, head| {
-            Ty::named(
-                db,
-                TyCtor::Builtin(BuiltinTyCtor::Pair),
-                vec![*head, tail],
-            )
+            Ty::named(db, TyCtor::Builtin(BuiltinTyCtor::Pair), vec![*head, tail])
         });
         let (proxy, proxy_ty) = self.std_adt_ty("Proxy", vec![offset_ty])?;
         let (storage, storage_ty) = self.std_adt_ty("storage", vec![tys[index]])?;
@@ -955,7 +958,10 @@ impl<'db> Writer<'db> {
                         ],
                     ),
                 ),
-                ("args", a(vec![self.ctor_node(proxy, 0, self.ty(proxy_ty)?)])),
+                (
+                    "args",
+                    a(vec![self.ctor_node(proxy, 0, self.ty(proxy_ty)?)]),
+                ),
                 ("ty", self.ty(word)?),
             ],
         );
@@ -1188,7 +1194,9 @@ impl<'db> Writer<'db> {
         let mut members = vec![("name", s(&name)), ("origin", self.origin(def))];
         let Some(info) = self.driver.functions.get(&def).cloned() else {
             members.push(("refused", s("a function that is not indexed")));
-            sections.refused.push((name, "a function that is not indexed".to_owned()));
+            sections
+                .refused
+                .push((name, "a function that is not indexed".to_owned()));
             return o(members);
         };
         let (parts, outcome) = self.function_parts(&info);
@@ -1547,7 +1555,6 @@ impl<'a, 'db> BodyEvidence<'a, 'db> {
             .map(|evidence| self.evidence(evidence))
             .collect::<R<Vec<_>>>()?))
     }
-
 }
 
 impl<'a, 'db> BodyWriter<'a, 'db> {
@@ -1847,7 +1854,10 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         match resolution {
             hir_nameres::Resolution::Ctor { ty: adt, index } => Ok(self.ctor_ref(adt, index, ty)),
             hir_nameres::Resolution::Builtin(hir_nameres::BuiltinKind::Constructor(ctor)) => {
-                Ok(node("builtinCtor", vec![("name", s(builtin_ctor(ctor))), ("ty", ty)]))
+                Ok(node(
+                    "builtinCtor",
+                    vec![("name", s(builtin_ctor(ctor))), ("ty", ty)],
+                ))
             }
             hir_nameres::Resolution::Builtin(
                 kind @ (hir_nameres::BuiltinKind::Function(_)
@@ -1884,8 +1894,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                     place
                 } else {
                     let load_ty = Ty::function(db, vec![place_ty], sem_ty);
-                    let callee =
-                        self.field_method("CanStore", "load", load_ty)?;
+                    let callee = self.field_method("CanStore", "load", load_ty)?;
                     node(
                         "call",
                         vec![
@@ -1997,7 +2006,11 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
 
     /// The place of a collection in storage: a contract's field, an element
     /// that is itself a collection, or a value that holds such a place.
-    fn collection_place(&mut self, body: FuncBody<'db>, expr: Id<Expr<'db>>) -> R<(KJson, Ty<'db>)> {
+    fn collection_place(
+        &mut self,
+        body: FuncBody<'db>,
+        expr: Id<Expr<'db>>,
+    ) -> R<(KJson, Ty<'db>)> {
         let db = self.db();
         if let Some(hir_nameres::Resolution::Field(field)) = self.resolution(body, expr) {
             let (place, place_ty, _) = self.field_ref(field)?;
@@ -2051,7 +2064,11 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
     /// storage: std's `lidx(base, index)`, the `LValueIdxAccess` of the
     /// collection. For a mapping the compiled code computes the same slot
     /// with its own helper.
-    fn storage_index_place(&mut self, body: FuncBody<'db>, expr: Id<Expr<'db>>) -> R<(KJson, Ty<'db>)> {
+    fn storage_index_place(
+        &mut self,
+        body: FuncBody<'db>,
+        expr: Id<Expr<'db>>,
+    ) -> R<(KJson, Ty<'db>)> {
         let db = self.db();
         let target = body.exprs(db).get(expr);
         let ExprKind::Index { base, index } = &target.kind else {
@@ -2716,7 +2733,11 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                     ctor,
                 ))) => Ok(node(
                     "builtinCtor",
-                    vec![("name", s(builtin_ctor(ctor))), ("args", a(vec![])), ("ty", ty)],
+                    vec![
+                        ("name", s(builtin_ctor(ctor))),
+                        ("args", a(vec![])),
+                        ("ty", ty),
+                    ],
                 )),
                 Some(hir_nameres::Resolution::Ctor { ty: adt, index }) => {
                     Ok(self.ctor_pat(adt, index, a(vec![]), ty))
@@ -2735,8 +2756,8 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
             },
             PatKind::Lit(LitKind::Number(text) | LitKind::Hex(text)) => {
                 let mut members = vec![("int", s(decimal(text)?))];
-                if let Some(via) = self
-                    .literal_via(self.index.integer_literal_pattern_evidence.get(&(body, id)))?
+                if let Some(via) =
+                    self.literal_via(self.index.integer_literal_pattern_evidence.get(&(body, id)))?
                 {
                     members.push(("via", via));
                 }
@@ -2938,12 +2959,14 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                 }
                 let value = self.expr(body, *rhs)?;
                 let mut members = match resolution {
-                    Some(hir_nameres::Resolution::Local(
-                        hir_nameres::LocalBinding::Let { body, stmt },
-                    )) => vec![("local", n(self.local(LocalKey::Let(body, stmt))))],
-                    Some(hir_nameres::Resolution::Local(
-                        hir_nameres::LocalBinding::Pattern { body, pat },
-                    )) => vec![("local", n(self.local(LocalKey::Pat(body, pat))))],
+                    Some(hir_nameres::Resolution::Local(hir_nameres::LocalBinding::Let {
+                        body,
+                        stmt,
+                    })) => vec![("local", n(self.local(LocalKey::Let(body, stmt))))],
+                    Some(hir_nameres::Resolution::Local(hir_nameres::LocalBinding::Pattern {
+                        body,
+                        pat,
+                    })) => vec![("local", n(self.local(LocalKey::Pat(body, pat))))],
                     Some(hir_nameres::Resolution::Param(param)) if param.body == self.root => {
                         vec![("param", n(param.index.as_u32() as usize))]
                     }
@@ -3069,10 +3092,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
     }
 
     fn yul_names(&mut self, names: &[SpannedElem<'db, Ident<'db>>]) -> KJson {
-        a(names
-            .iter()
-            .map(|name| o(self.yul_name(name)))
-            .collect())
+        a(names.iter().map(|name| o(self.yul_name(name))).collect())
     }
 
     fn yul_stmts(&mut self, stmts: &[YulStmt<'db>], functions: &[String]) -> R<Vec<KJson>> {

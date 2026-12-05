@@ -68,7 +68,7 @@ pub(crate) fn maybe_emit_k_outputs(
             *forms.entry(form.as_str()).or_default() += 1;
         }
         let mut forms = forms.into_iter().collect::<Vec<_>>();
-        forms.sort_by(|left, right| right.1.cmp(&left.1));
+        forms.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
         for (form, count) in forms {
             eprintln!("k:   {count:5}  {form}");
         }

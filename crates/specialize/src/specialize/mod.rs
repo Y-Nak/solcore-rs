@@ -72,7 +72,6 @@ mod products;
 mod ty_subst;
 
 use body::{BinOpExpr, BodyCtx, BodyIndex};
-pub use kdoc::{KDocument, k_documents};
 pub use diagnostics::{RuntimeFunctionChoiceIssue, SpecializeDiagnostic, SpecializeDiagnosticKind};
 use dictionary::{Evidence, MethodEvidence};
 use driver::{
@@ -83,6 +82,7 @@ use intrinsics::{
     builtin_ctor_name, builtin_intrinsic, builtin_name, overloaded_operator_method,
     overloaded_unary_operator_method, plain_operator_function,
 };
+pub use kdoc::{KDocument, k_documents};
 pub(crate) use naming::display_backend_ty;
 pub use naming::specialize_name;
 use naming::{

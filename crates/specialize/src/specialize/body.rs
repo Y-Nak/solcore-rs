@@ -30,16 +30,21 @@ pub(super) struct BodyIndex<'db> {
     pub(super) closure_tys: FxHashMap<DefId<'db>, Ty<'db>>,
     pub(super) pat_tys: FxHashMap<(FuncBody<'db>, Id<Pat<'db>>), Ty<'db>>,
     pub(super) let_tys: FxHashMap<(FuncBody<'db>, Id<Stmt<'db>>), Ty<'db>>,
-    pub(super) expr_resolutions: FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), hir_nameres::Resolution<'db>>,
-    pub(super) pat_resolutions: FxHashMap<(FuncBody<'db>, Id<Pat<'db>>), hir_nameres::Resolution<'db>>,
+    pub(super) expr_resolutions:
+        FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), hir_nameres::Resolution<'db>>,
+    pub(super) pat_resolutions:
+        FxHashMap<(FuncBody<'db>, Id<Pat<'db>>), hir_nameres::Resolution<'db>>,
     pub(super) call_evidence:
         FxHashMap<(FuncBody<'db>, Id<Expr<'db>>, Id<Expr<'db>>), Vec<CallSiteEvidence<'db>>>,
-    pub(super) function_value_evidence: FxHashMap<ValueEvidenceKey<'db>, LogicalEvidenceBindings<'db>>,
+    pub(super) function_value_evidence:
+        FxHashMap<ValueEvidenceKey<'db>, LogicalEvidenceBindings<'db>>,
     pub(super) class_method_value_evidence: FxHashMap<ValueEvidenceKey<'db>, LogicalEvidence<'db>>,
     pub(super) class_method_value_bindings:
         FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), LogicalEvidenceBindings<'db>>,
-    pub(super) string_coercion_evidence: FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), LogicalEvidence<'db>>,
-    pub(super) integer_literal_evidence: FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), LogicalEvidence<'db>>,
+    pub(super) string_coercion_evidence:
+        FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), LogicalEvidence<'db>>,
+    pub(super) integer_literal_evidence:
+        FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), LogicalEvidence<'db>>,
     pub(super) integer_literal_pattern_evidence:
         FxHashMap<(FuncBody<'db>, Id<Pat<'db>>), LogicalEvidence<'db>>,
     pub(super) first_builtin_int_evidence: Option<CallSiteEvidence<'db>>,
