@@ -56,6 +56,14 @@ data constructors are private. For widths below 256, checked and wrapping
 arithmetic uses the private constructor after establishing the range. The shared
 matrix in `crates/test-utils/src/e2e/integers/abi.rs` exercises all twelve types.
 
+The public conversions `address(w)` and `bytes4(w)`, including through
+`Typedef.abs`, require an unsigned word of at most 160 or 32 bits respectively.
+Typed memory reads check both types. Typed storage reads also check `address`.
+A dirty address reverts with `DirtyHigherBitsForAddress()` (0x7cc04fa7) and a
+dirty `bytes4` with `DirtyPaddingForBytes4()` (0xf8eff6b3). Use `Typedef.rep`
+to extract either type's word. A `bytes4` occupies the low 32 bits internally
+and the high 32 bits of its ABI word, where the remaining 224 bits must be zero.
+
 ## Unchecked arithmetic
 
 `unchecked/unsigned.sol` declares the `UncheckedAdd`, `UncheckedSub`,

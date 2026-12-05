@@ -22,7 +22,7 @@ pub fn run_unchecked(
     run_matrix(unchecked_fixtures, run_fixture)
 }
 
-/// Exercises integer ABI codecs using independently encoded calldata and results.
+/// Exercises integer, address and bytes4 conversions with independently encoded ABI words.
 pub fn run_abi(run_fixture: impl Fn(&Path) -> Result<(), E2eFailure>) -> Result<(), E2eFailure> {
     run_matrix(abi::fixtures, run_fixture)
 }
@@ -581,7 +581,7 @@ mod tests {
     #[test]
     fn abi_matrix_sources_parse_and_format() {
         let fixtures = abi::fixtures();
-        assert_eq!(fixtures.len(), 12);
+        assert_eq!(fixtures.len(), 14);
         let mut cases = 0;
         for (name, source) in fixtures {
             cases += source.matches("// #[raw(").count();
@@ -593,6 +593,6 @@ mod tests {
                 "{name}: formatting must be idempotent"
             );
         }
-        assert_eq!(cases, 971);
+        assert_eq!(cases, 1093);
     }
 }

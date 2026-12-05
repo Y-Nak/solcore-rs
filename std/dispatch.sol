@@ -192,7 +192,7 @@ impl<name, payability, args, rets, fn> Selector<Method<name, payability, args, r
     function compute(prx: Proxy<Method<name, payability, args, rets, fn>>) returns (bytes4) {
         // let hash : word = keccakLit(sigStr(prx));
         let hash = keccakLit(sigStr(@name) + "(" + sigStr(@args) + ")");
-        return bytes4(shr(224, hash));
+        return firstBytes4(hash);
     }
 }
 

@@ -76,7 +76,7 @@ export {
     addmod,
     allocateDynamicArray,
     assignRef,
-    address(*),
+    address,
     allocate_memory,
     allocate_zeroed_memory,
     and,
@@ -86,7 +86,7 @@ export {
     assert,
     byte(*),
     bytes,
-    bytes4(*),
+    bytes4,
     bytes32(*),
     bandWord,
     borWord,
@@ -102,6 +102,7 @@ export {
     empty(*),
     eqWord,
     erc7201,
+    firstBytes4,
     frombool,
     ge,
     getReader,
@@ -1167,6 +1168,11 @@ enum address {
     address(word)
 }
 
+function address(w: word) returns (address) {
+    require(shr(160, w) == 0, Error(0x7cc04fa7)); // DirtyHigherBitsForAddress()
+    return address.address(w);
+}
+
 impl Typedef<address, word> {
     function rep(x: address) returns (word) {
         match (x) {
@@ -1190,6 +1196,16 @@ impl Eq<address> {
 
 enum bytes4 {
     bytes4(word)
+}
+
+function bytes4(w: word) returns (bytes4) {
+    require(shr(32, w) == 0, Error(0xf8eff6b3)); // DirtyPaddingForBytes4()
+    return bytes4.bytes4(w);
+}
+
+// The first four bytes of a word in EVM byte order, right-aligned as a bytes4.
+function firstBytes4(w: word) returns (bytes4) {
+    return bytes4.bytes4(shr(224, w));
 }
 
 impl Typedef<bytes4, word> {
@@ -2096,7 +2112,7 @@ impl<reader> ABIDecode<ABIDecoder<bytes4, reader>, bytes4> where reader: WordRea
     function decode(ptr: ABIDecoder<bytes4, reader>, currentHeadOffset: word) returns (bytes4) {
         let raw = WordReader.read(WordReader.advance(ptr, currentHeadOffset));
         require(shl(32, raw) == 0, Error(0xf8eff6b3)); // DirtyPaddingForBytes4()
-        return bytes4(shr(224, raw));
+        return firstBytes4(raw);
     }
 }
 
@@ -2115,9 +2131,7 @@ impl<reader> ABIDecode<ABIDecoder<bool, reader>, bool> where reader: WordReader 
 impl<reader> ABIDecode<ABIDecoder<address, reader>, address> where reader: WordReader {
     function decode(ptr: ABIDecoder<address, reader>, currentHeadOffset: word) returns (address) {
         let raw = WordReader.read(WordReader.advance(ptr, currentHeadOffset));
-        require(shr(160, raw) == 0, Error(0x7cc04fa7)); // DirtyHigherBitsForAddress()
-        let syntaxValue4: address = Typedef.abs(raw);
-        return syntaxValue4;
+        return address(raw);
     }
 }
 
@@ -3424,7 +3438,7 @@ function ecrecover(hash: bytes32, v: uint256, r: bytes32, s: bytes32) returns (a
     require(ret != 0, Error(0x578763f7)); // ECRecoverCallFailed()
     let res = mload(0);
     require(res != 0, Error(0x4fbfae63)); // ECRecoverFailed()
-    return address(res);
+    return address.address(res);
 }
 
 // ERC-7201 namespaced storage slot, computed entirely at compile time from a
@@ -3438,7 +3452,7 @@ function erc7201(comptime id: string) returns (comptime<bytes32>) {
 
 // The address of the direct caller of the current call.
 function msgSender() returns (address) {
-    return address(caller_());
+    return address.address(caller_());
 }
 
 // The amount of wei sent with the current call.
