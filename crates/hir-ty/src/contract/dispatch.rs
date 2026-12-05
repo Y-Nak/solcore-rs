@@ -187,12 +187,27 @@ pub fn module_contract_diagnostics<'db>(db: &'db dyn Db, module: Module<'db>) ->
                 diagnostics
             };
             diagnostics.extend(contract_runtime_main_diagnostics(db, contract));
+            diagnostics.extend(
+                super::field_initializers::field_initializer_plan(db, module, contract)
+                    .diagnostics
+                    .iter()
+                    .cloned(),
+            );
             diagnostics
         })
         .filter(|diagnostic| {
             matches!(
                 diagnostic.code.as_deref(),
-                Some("SC0230" | "SC0231" | "SC0232" | "SC0233" | "SC0235" | "SC0236")
+                Some(
+                    "SC0230"
+                        | "SC0231"
+                        | "SC0232"
+                        | "SC0233"
+                        | "SC0235"
+                        | "SC0236"
+                        | DiagnosticCode::TYPECK_MAPPING_FIELD_INITIALIZER
+                        | DiagnosticCode::TYPECK_CONTRACT_RUNTIME_MAIN_CONFLICT
+                )
             )
         })
         .collect()
@@ -649,6 +664,19 @@ fn contract_dispatch_surface_with_resolutions<'db>(
     let mut constructor_abi_diagnostics = Vec::new();
     let mut fallback: Option<DispatchFallback<'db>> = None;
 
+    // Public main also selects the source runtime today. The coexistence
+    // diagnostic is defined only for the non-public, zero-argument entry.
+    let private_main = contract.items(db).iter().find_map(|item| {
+        let ContractItem::FunctionDef(function) = *item else {
+            return None;
+        };
+        let sig = function.sig(db);
+        (function.kind(db) == FuncKind::Function
+            && sig.name.atom().text(db) == "main"
+            && sig.public.is_none()
+            && sig.params.atom().is_empty())
+        .then(|| sig.name.span(db))
+    });
     for (source_index, item) in contract.items(db).iter().enumerate() {
         let ContractItem::FunctionDef(function) = *item else {
             continue;
@@ -658,6 +686,14 @@ fn contract_dispatch_surface_with_resolutions<'db>(
                 let sig = function.sig(db);
                 if sig.public.is_none() || ident_text(db, &sig.name) == "fallback" {
                     continue;
+                }
+                if let Some(main) = private_main {
+                    diagnostics.push(runtime_main_conflict(
+                        db,
+                        sig.name.span(db),
+                        main,
+                        "public method",
+                    ));
                 }
                 let type_vars =
                     function_type_vars(db, &contract_type_vars, function.def_id_value(db), sig);
@@ -745,6 +781,14 @@ fn contract_dispatch_surface_with_resolutions<'db>(
                 });
             }
             FuncKind::Fallback => {
+                if let Some(main) = private_main {
+                    diagnostics.push(runtime_main_conflict(
+                        db,
+                        function.sig(db).name.span(db),
+                        main,
+                        "fallback",
+                    ));
+                }
                 if fallback.is_some() {
                     diagnostics.push(contract_diag_multiple_fallbacks(db, function.span(db)));
                     continue;
@@ -835,6 +879,24 @@ fn contract_dispatch_surface_with_resolutions<'db>(
         constructor_abi_diagnostics,
         diagnostics,
     }
+}
+
+fn runtime_main_conflict<'db>(
+    db: &'db dyn Db,
+    member: hir::span::Span<'db>,
+    main: hir::span::Span<'db>,
+    kind: &str,
+) -> Diagnostic {
+    Diagnostic::error(format!(
+        "a contract with its own runtime `main` cannot declare a {kind}"
+    ))
+    .with_code(DiagnosticCode::TYPECK_CONTRACT_RUNTIME_MAIN_CONFLICT)
+    .with_primary_label(
+        db,
+        member,
+        Some(format!("this {kind} has no generated dispatch")),
+    )
+    .with_secondary_label(db, main, Some("runtime entry declared here"))
 }
 
 fn abi_params_contain_unsupported(params: &[AbiParam]) -> bool {

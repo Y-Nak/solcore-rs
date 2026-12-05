@@ -44,6 +44,54 @@ fn minierc20_matches_golden_documents() {
 }
 
 #[test]
+fn constructor_field_initializers_are_field_writes_in_declaration_scope() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/e2e/contract-field-initializer-constructor/main.sol");
+    let docs = emit_sail_documents(&input);
+    let main: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
+    let constructor = &main["contracts"][0]["constructor"];
+    let init = main["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| &f["name"] == constructor)
+        .unwrap();
+    assert_eq!(
+        init["origin"],
+        serde_json::json!({"source": {"module": ["main"]}})
+    );
+    let body = init["body"].as_array().unwrap();
+    let written = &body[3];
+    assert_eq!(written["form"]["fieldWrite"], "saved");
+    assert!(written.get("origin").is_none());
+    let assign = &written["means"][0]["e"]["callee"];
+    assert_eq!(assign["trait"], "std:std.Assign");
+    assert_eq!(assign["method"], "assign");
+    for (stmt, name) in body[..3].iter().zip(["base", "previous", "overwritten"]) {
+        let field = format!("main:main.C.{name}");
+        assert_eq!(stmt["form"]["fieldWrite"], name);
+        assert_eq!(
+            stmt["origin"]["generated"],
+            serde_json::json!({
+                "kind": "ContractFieldInitializer", "from": field,
+            })
+        );
+        let call = &stmt["means"][0]["e"];
+        assert_eq!(&call["callee"], assign);
+        assert_eq!(call["args"][0]["callee"]["name"], format!("{field}.ref"));
+    }
+    assert_eq!(
+        body[1]["means"][0]["e"]["args"][1]["form"]["fieldRead"],
+        "base"
+    );
+    assert_eq!(
+        body[2]["means"][0]["e"]["args"][1]["callee"]["name"],
+        "main:main.seed"
+    );
+    assert_eq!(body[4]["k"], "match");
+}
+
+#[test]
 fn imported_tuple_result_alias_has_a_complete_adapter_and_runtime() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/e2e/abi-tuple-imported-alias/main.sol");

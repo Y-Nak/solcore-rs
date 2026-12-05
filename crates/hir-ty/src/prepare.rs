@@ -39,6 +39,7 @@ use crate::{
     Db,
     contract::{
         dispatch_abi::MethodParts,
+        field_initializers::field_initializer_plan,
         helpers::{resolve_contract_item_types, written_result_items},
         std_abi::{AbiClass, StdAbiFunction, StdAbiType},
         unit_values::{ValueConversion, is_unit, product_fields, unit_value_layout},
@@ -252,7 +253,7 @@ pub fn prepare_module<'db>(db: &'db dyn Db, source: Module<'db>) -> PreparedModu
 
         let mut prepared_contract = contract;
         if !contract_has_prepared_constructor(db, contract)
-            && let Some(artifacts) = prepare_contract_constructor(db, prepared_contract)
+            && let Some(artifacts) = prepare_contract_constructor(db, source, prepared_contract)
         {
             origins.extend(artifacts.origins.iter().cloned());
             prepared_contract = artifacts.contract;
@@ -341,6 +342,7 @@ struct RawConstructor<'db> {
 #[salsa::tracked(returns(clone))]
 fn prepare_contract_constructor<'db>(
     db: &'db dyn Db,
+    module: Module<'db>,
     contract: ContractDef<'db>,
 ) -> Option<PreparedContractArtifacts<'db>> {
     let constructors = contract
@@ -386,7 +388,8 @@ fn prepare_contract_constructor<'db>(
 
     let contract_def = contract.def_id_value(db);
     let contract_name = ident_text(db, &contract.name_elem(db));
-    let (init, mut init_origins) = generated_constructor_init(db, contract_def, &constructor);
+    let fields = &field_initializer_plan(db, module, contract).fields;
+    let (init, mut init_origins) = generated_constructor_init(db, contract, &constructor, fields);
     let (copy, mut copy_origins) =
         generated_constructor_copy_arguments(db, contract_def, &contract_name, &constructor);
     let (start, mut start_origins) =
@@ -433,12 +436,13 @@ fn prepare_contract_constructor<'db>(
 
 fn generated_constructor_init<'db>(
     db: &'db dyn Db,
-    contract: DefId<'db>,
+    contract: ContractDef<'db>,
     constructor: &RawConstructor<'db>,
+    fields: &[usize],
 ) -> (FunctionDef<'db>, Vec<GeneratedOrigin<'db>>) {
     let function_def = generated_def(
         db,
-        contract,
+        contract.def_id_value(db),
         DefKind::Function,
         CONSTRUCTOR_INIT_NAME,
         CONSTRUCTOR_INIT_FINGERPRINT,
@@ -450,10 +454,7 @@ fn generated_constructor_init<'db>(
         CONSTRUCTOR_INIT_NAME,
         CONSTRUCTOR_INIT_BODY_FINGERPRINT,
     );
-    let body = constructor.body.map_or_else(
-        || generated_unit_body(db, body_def, constructor.span),
-        |source| clone_body_with_def(db, source, body_def),
-    );
+    let body = constructor_init_body(db, body_def, contract, constructor, fields);
     let sig = FuncSig {
         span: constructor.span,
         type_vars: Vec::new(),
@@ -479,7 +480,7 @@ fn generated_constructor_init<'db>(
             function_def,
             body_def,
             GeneratedOriginKind::ContractConstructorInit,
-            contract,
+            contract.def_id_value(db),
             constructor.def,
             constructor.span,
         ),
@@ -741,28 +742,50 @@ fn generated_function_origins<'db>(
     ]
 }
 
-fn clone_body_with_def<'db>(
+fn constructor_init_body<'db>(
     db: &'db dyn Db,
-    source: FuncBody<'db>,
     def: DefId<'db>,
+    contract: ContractDef<'db>,
+    constructor: &RawConstructor<'db>,
+    fields: &[usize],
 ) -> FuncBody<'db> {
-    FuncBody::new(
-        db,
-        def,
-        source.span(db),
-        source.top_level_stmts(db).clone(),
-        source.stmts(db).clone(),
-        source.exprs(db).clone(),
-        source.pats(db).clone(),
-    )
-}
-
-fn generated_unit_body<'db>(db: &'db dyn Db, def: DefId<'db>, span: Span<'db>) -> FuncBody<'db> {
-    let mut builder = BodyBuilder::new(db, span);
-    let unit = builder.alloc_expr(ExprKind::Tuple(Vec::new()));
-    let ret = builder.alloc_stmt(StmtKind::Return(Some(unit)));
-    let (stmts, exprs, pats) = builder.finish();
-    FuncBody::new(db, def, span, vec![ret], stmts, exprs, pats)
+    let (span, source, mut stmts, mut exprs, pats) = if let Some(body) = constructor.body {
+        (
+            body.span(db),
+            body.top_level_stmts(db).clone(),
+            body.stmts(db).clone(),
+            body.exprs(db).clone(),
+            body.pats(db).clone(),
+        )
+    } else {
+        let mut builder = BodyBuilder::new(db, constructor.span);
+        let unit = builder.alloc_expr(ExprKind::Tuple(Vec::new()));
+        let ret = builder.alloc_stmt(StmtKind::Return(Some(unit)));
+        let (stmts, exprs, pats) = builder.finish();
+        (constructor.span, vec![ret], stmts, exprs, pats)
+    };
+    let mut top = Vec::with_capacity(fields.len() + source.len());
+    for &index in fields {
+        let field = &contract.fields(db)[index];
+        let init = field
+            .init()
+            .expect("field selected for constructor initialization");
+        let lhs = exprs.alloc(Expr {
+            span: field.name().span(db),
+            kind: ExprKind::Ident(*field.name()),
+        });
+        let rhs = init.copy_into(&mut exprs);
+        top.push(stmts.alloc(Stmt {
+            span: field.span(db),
+            kind: StmtKind::Assign {
+                op: AssignOp::Plain,
+                lhs,
+                rhs,
+            },
+        }));
+    }
+    top.extend(source);
+    FuncBody::with_field_initializers(db, def, span, top, stmts, exprs, pats, fields.len())
 }
 
 fn constructor_copy_yul<'db>(

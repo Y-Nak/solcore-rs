@@ -6,7 +6,7 @@ use ena::unify::{InPlaceUnificationTable, NoError, UnifyKey, UnifyValue};
 use hir::{
     Db as HirDb,
     anchor::{DefId, DefKind, Disambiguator},
-    arena::{Arena, Id},
+    arena::Id,
     ast::{
         function::{
             AssignOp, BinOp, Expr, ExprKind, FuncBody, FuncParam, FuncSig, LitKind, MatchArm, Pat,

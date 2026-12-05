@@ -38,7 +38,7 @@ impl<'db, 'a> BodyResolver<'db, 'a> {
         }
     }
 
-    fn stmt(&mut self, body: FuncBody<'db>, stmt_id: Id<Stmt<'db>>) {
+    pub(super) fn stmt(&mut self, body: FuncBody<'db>, stmt_id: Id<Stmt<'db>>) {
         let stmt = body.stmts(self.db).get(stmt_id);
         match &stmt.kind {
             StmtKind::Let { name, ty, init, .. } => {

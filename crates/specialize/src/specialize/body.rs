@@ -846,6 +846,14 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
         span: Span<'db>,
     ) -> MonoExprKind<'db> {
         match self.expr_resolution(expr_id) {
+            Some(hir_nameres::Resolution::Field(field)) => MonoExprKind::Var(MonoId {
+                name: hir_ty::legacy_storage_field_names(self.driver.db, field.contract)
+                    .get(field.index.as_usize())
+                    .cloned()
+                    .unwrap_or_else(|| ident_text(self.driver.db, name)),
+                ty,
+                span,
+            }),
             Some(hir_nameres::Resolution::Ctor { ty: adt, index }) => MonoExprKind::Con {
                 ctor: MonoId {
                     name: ctor_name(

@@ -19,6 +19,7 @@ pub use alias::{
     AliasError, AliasNorm, AliasNormalizer, AliasType, AliasTypeKind, normalize_pred_aliases,
     normalize_scheme_aliases, normalize_ty_aliases, type_alias_normalization_errors,
 };
+pub use contract::field_initializers::legacy_storage_field_names;
 pub use contract::{
     AbiParam, AbiSelector, AbiSignature, AbiType, BodyDesugarPlan, BoolNode, DispatchConstructor,
     DispatchFallback, DispatchMethod, DispatchSurface, FrontendDesugarPlan, FrontendTransform,

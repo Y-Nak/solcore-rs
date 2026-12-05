@@ -11,6 +11,7 @@ mod abi_json;
 mod desugar;
 mod dispatch;
 pub(crate) mod dispatch_abi;
+pub(crate) mod field_initializers;
 pub(crate) mod helpers;
 pub(crate) mod std_abi;
 pub(crate) mod unit_values;

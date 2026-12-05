@@ -1365,7 +1365,13 @@ impl<'db> Writer<'db> {
             locals: FxHashMap::default(),
             places: Vec::new(),
         };
-        let stmts = writer.stmts(body, body.top_level_stmts(db))?;
+        let prefix = body.field_initializer_count(db);
+        let stmts = body
+            .top_level_stmts(db)
+            .iter()
+            .enumerate()
+            .map(|(index, &stmt)| writer.stmt(body, stmt, index < prefix))
+            .collect::<R<Vec<_>>>()?;
         Ok(a(stmts))
     }
 }
@@ -2888,7 +2894,10 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
     }
 
     fn stmts(&mut self, body: FuncBody<'db>, stmts: &[Id<Stmt<'db>>]) -> R<Vec<SailJson>> {
-        stmts.iter().map(|stmt| self.stmt(body, *stmt)).collect()
+        stmts
+            .iter()
+            .map(|stmt| self.stmt(body, *stmt, false))
+            .collect()
     }
 
     /// The statements of a branch, a loop's body or an arm. The source's
@@ -2903,7 +2912,12 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         self.stmts(body, stmts)
     }
 
-    fn stmt(&mut self, body: FuncBody<'db>, id: Id<Stmt<'db>>) -> R<SailJson> {
+    fn stmt(
+        &mut self,
+        body: FuncBody<'db>,
+        id: Id<Stmt<'db>>,
+        field_initializer: bool,
+    ) -> R<SailJson> {
         let db = self.db();
         let stmt = body.stmts(db).get(id);
         match &stmt.kind {
@@ -2990,13 +3004,22 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                             ("ty", self.w.ty(unit)?),
                         ],
                     );
-                    return Ok(node(
-                        "sugar",
-                        vec![
-                            ("form", o(vec![("fieldWrite", s(field_name))])),
-                            ("means", a(vec![node("expr", vec![("e", call)])])),
-                        ],
-                    ));
+                    let mut members = vec![("form", o(vec![("fieldWrite", s(&field_name))]))];
+                    if field_initializer {
+                        let from = format!("{}.{field_name}", self.w.def_name(field.contract));
+                        members.push((
+                            "origin",
+                            o(vec![(
+                                "generated",
+                                o(vec![
+                                    ("kind", s("ContractFieldInitializer")),
+                                    ("from", s(from)),
+                                ]),
+                            )]),
+                        ));
+                    }
+                    members.push(("means", a(vec![node("expr", vec![("e", call)])])));
+                    return Ok(node("sugar", members));
                 }
                 let value = self.expr(body, *rhs)?;
                 let mut members = match resolution {
