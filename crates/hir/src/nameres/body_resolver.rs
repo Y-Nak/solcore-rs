@@ -133,8 +133,9 @@ impl<'db, 'a> BodyResolver<'db, 'a> {
 
     fn match_arm(&mut self, body: FuncBody<'db>, arm: &MatchArm<'db>) {
         self.with_scope(arm.span, |resolver| {
+            let mut first_bindings = FxHashMap::default();
             for pat in &arm.pats {
-                resolver.pat(body, *pat);
+                resolver.pat(body, *pat, &mut first_bindings);
             }
             for stmt in &arm.body {
                 resolver.stmt(body, *stmt);
@@ -260,7 +261,12 @@ impl<'db, 'a> BodyResolver<'db, 'a> {
         }
     }
 
-    fn pat(&mut self, body: FuncBody<'db>, pat_id: Id<Pat<'db>>) {
+    fn pat(
+        &mut self,
+        body: FuncBody<'db>,
+        pat_id: Id<Pat<'db>>,
+        first_bindings: &mut FxHashMap<Ident<'db>, Span<'db>>,
+    ) {
         let pat = body.pats(self.db).get(pat_id);
         match &pat.kind {
             PatKind::Wildcard | PatKind::Lit(_) => {}
@@ -292,15 +298,13 @@ impl<'db, 'a> BodyResolver<'db, 'a> {
                     ));
                     Resolution::Err
                 } else {
-                    let resolution = Resolution::Local(LocalBinding::Pattern { body, pat: pat_id });
-                    self.add_local(leaf, resolution.clone(), name.span(self.db));
-                    resolution
+                    self.bind_pattern_name(body, pat_id, name, first_bindings)
                 };
                 self.map.record_pat(body, pat_id, resolution);
             }
             PatKind::Ctor { head, args } => {
                 for arg in args {
-                    self.pat(body, *arg);
+                    self.pat(body, *arg, first_bindings);
                 }
                 let resolution = match head {
                     PatCtorHead::Deferred { .. } => Resolution::DotCtorDeferred,
@@ -369,10 +373,7 @@ impl<'db, 'a> BodyResolver<'db, 'a> {
                                     }
                                 })
                         } else if args.is_empty() {
-                            let resolution =
-                                Resolution::Local(LocalBinding::Pattern { body, pat: pat_id });
-                            self.add_local(leaf, resolution.clone(), name.span(self.db));
-                            resolution
+                            self.bind_pattern_name(body, pat_id, name, first_bindings)
                         } else if let Some(diagnostic) =
                             self.hidden_pattern_constructor_diag(leaf, name.span(self.db))
                         {
@@ -391,10 +392,39 @@ impl<'db, 'a> BodyResolver<'db, 'a> {
             PatKind::ComptimeLabel { expr, .. } => self.expr(body, *expr),
             PatKind::Tuple { elems } => {
                 for elem in elems {
-                    self.pat(body, *elem);
+                    self.pat(body, *elem, first_bindings);
                 }
             }
         }
+    }
+
+    fn bind_pattern_name(
+        &mut self,
+        body: FuncBody<'db>,
+        pat: Id<Pat<'db>>,
+        name: &SpannedElem<'db, Ident<'db>>,
+        first_bindings: &mut FxHashMap<Ident<'db>, Span<'db>>,
+    ) -> Resolution<'db> {
+        let ident = *name.atom();
+        let span = name.span(self.db);
+        let text = ident.text(self.db);
+        match first_bindings.entry(ident) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(span);
+            }
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                self.map
+                    .diagnostics
+                    .push(NameresDiagnostic::DuplicatePatternBinding {
+                        name: text.to_owned(),
+                        span: LabelSpan::from_span(self.db, span),
+                        first: LabelSpan::from_span(self.db, *entry.get()),
+                    });
+            }
+        }
+        let resolution = Resolution::Local(LocalBinding::Pattern { body, pat });
+        self.add_local(text, resolution.clone(), span);
+        resolution
     }
 
     fn ty(&mut self, ty: TypeRef<'db>) {

@@ -8,8 +8,6 @@ enum Box<a> {
 }
 
 contract RepeatedPatternBindings {
-    // #[(false) -> false]
-    // #[(true) -> true]
     function staticColumns(flag: bool) public returns (bool) {
         let known: word = 3;
         match (known, true) {
@@ -20,8 +18,6 @@ contract RepeatedPatternBindings {
         }
     }
 
-    // #[(false) -> false]
-    // #[(true) -> true]
     function nestedStaticPattern(flag: bool) public returns (bool) {
         let known: word = 3;
         match (Box((known, true))) {
@@ -32,8 +28,6 @@ contract RepeatedPatternBindings {
         }
     }
 
-    // #[(false) -> false]
-    // #[(true) -> true]
     function partialColumns(flag: bool) public returns (bool) {
         let known: word = 3;
         match (known, flag) {
@@ -44,8 +38,6 @@ contract RepeatedPatternBindings {
         }
     }
 
-    // #[(false, 17) -> false]
-    // #[(true, 23) -> true]
     function runtimeColumns(flag: bool, input: uint256) public returns (bool) {
         match (Typedef.rep(input), flag) {
             case (value, value) {
@@ -55,8 +47,6 @@ contract RepeatedPatternBindings {
         }
     }
 
-    // #[(false) -> 7]
-    // #[(true) -> 7]
     function restoreOuter(flag: bool) public returns (uint256) {
         let value: word = 7;
         let known: word = 3;
@@ -66,5 +56,23 @@ contract RepeatedPatternBindings {
             }
         }
         return uint256(value);
+    }
+
+    function repeatedRuntimeBinder(input: uint256) public returns (uint256) {
+        let known: word = 3;
+        match (known, Typedef.rep(input)) {
+            case (value, value) {
+                return uint256(value);
+            }
+        }
+    }
+
+    function repeatedStaticBinder(input: uint256) public returns (uint256) {
+        let known: word = 3;
+        match (Typedef.rep(input), known) {
+            case (value, value) {
+                return uint256(value);
+            }
+        }
     }
 }

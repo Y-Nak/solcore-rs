@@ -127,6 +127,15 @@ pub enum NameresDiagnostic {
         /// The hidden constructor.
         constructor: HiddenConstructor,
     },
+    /// `SC0123`: a variable is bound more than once in a single match arm's patterns.
+    DuplicatePatternBinding {
+        /// Repeated variable name.
+        name: String,
+        /// Span of the repeated binding.
+        span: LabelSpan,
+        /// Span of the first binding in the same arm.
+        first: LabelSpan,
+    },
 }
 
 impl NameresDiagnostic {
@@ -298,6 +307,12 @@ impl NameresDiagnostic {
             }
             NameresDiagnostic::HiddenConstructor { span, constructor } => {
                 hidden_constructor_diagnostic(span, constructor)
+            }
+            NameresDiagnostic::DuplicatePatternBinding { name, span, first } => {
+                Diagnostic::error(format!("duplicate pattern binding `{name}`"))
+                    .with_code(DiagnosticCode::NAMERES_DUPLICATE_PATTERN_BINDING)
+                    .with_primary_label_span(span.clone(), Some("bound again here"))
+                    .with_secondary_label_span(first.clone(), Some("first bound here"))
             }
         }
     }

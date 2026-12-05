@@ -71,14 +71,7 @@ impl<'db> InferCtx<'db> {
                 );
                 for name in names {
                     let text = (*name.atom()).text(self.db);
-                    if !self.is_yul_local(scopes, text) {
-                        let span = self.label_span(name.span(self.db));
-                        if self.yul_value_boundary_active(scopes) {
-                            let _ = self.unknown_yul_name(span, text);
-                        } else {
-                            self.check_yul_sail_var_write(span, text);
-                        }
-                    }
+                    self.infer_yul_var(self.label_span(name.span(self.db)), text, scopes);
                 }
                 self.unit()
             }
@@ -159,13 +152,7 @@ impl<'db> InferCtx<'db> {
             YulExprKind::Lit(lit) => self.infer_yul_lit(lit),
             YulExprKind::Ident(name) => {
                 let text = (*name.atom()).text(self.db);
-                if self.is_yul_local(scopes, text) {
-                    self.word()
-                } else if self.yul_value_boundary_active(scopes) {
-                    self.unknown_yul_name(self.yul_expr_label_span(expr), text)
-                } else {
-                    self.check_yul_sail_var_read(self.yul_expr_label_span(expr), text)
-                }
+                self.infer_yul_var(self.yul_expr_label_span(expr), text, scopes)
             }
             YulExprKind::Call { name, args } => {
                 let text = (*name.atom()).text(self.db);
@@ -280,7 +267,18 @@ impl<'db> InferCtx<'db> {
             .find_map(|scope| scope.functions.get(name).cloned())
     }
 
-    fn check_yul_sail_var_read(&mut self, span: LabelSpan, name: &str) -> InferTy<'db> {
+    fn infer_yul_var(
+        &mut self,
+        span: LabelSpan,
+        name: &str,
+        scopes: &[YulScope<'db>],
+    ) -> InferTy<'db> {
+        if self.is_yul_local(scopes, name) {
+            return self.word();
+        }
+        if self.yul_value_boundary_active(scopes) {
+            return self.unknown_yul_name(span, name);
+        }
         let Some(ty) = self.lookup_sail_local(name) else {
             return self.unknown_yul_name(span, name);
         };
@@ -304,23 +302,6 @@ impl<'db> InferCtx<'db> {
             name: name.to_owned(),
         });
         InferTy::Error
-    }
-
-    fn check_yul_sail_var_write(&mut self, span: LabelSpan, name: &str) {
-        let Some(ty) = self.lookup_sail_local(name) else {
-            return;
-        };
-        let word = self.word();
-        if self.can_unify(ty.clone(), word.clone()) {
-            self.unify_at(span, ty, word);
-        } else {
-            let actual = self.display_infer_ty(ty);
-            self.diagnostics.push(TypeckDiagnostic::NonWordYulVar {
-                span,
-                name: name.to_owned(),
-                actual,
-            });
-        }
     }
 
     fn check_yul_assign_arity(
