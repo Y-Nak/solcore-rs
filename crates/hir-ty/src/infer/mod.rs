@@ -285,6 +285,15 @@ pub enum ObligationSource<'db> {
         /// Expression that resolved to the class method.
         expr: Id<Expr<'db>>,
     },
+    /// Write capability requested by an assignment to a storage place.
+    StorageWrite {
+        /// Body containing the assignment.
+        body: FuncBody<'db>,
+        /// The destination, used to locate a missing writer.
+        place: Id<Expr<'db>>,
+        /// The value whose type the writer can determine.
+        value: Id<Expr<'db>>,
+    },
     /// Obligation created by an integer literal pattern.
     IntegerLiteralPattern {
         /// Body containing the literal pattern.

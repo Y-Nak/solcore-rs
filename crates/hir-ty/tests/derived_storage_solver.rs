@@ -98,26 +98,48 @@ fn derives_parameterized_storage_evidence_once(fixture: dir_test::Fixture<&str>)
         "revisiting the same ADT must not duplicate derived storage clauses",
     );
 
-    let can_store = Pred::in_class(
-        &db,
-        ClassId::User(class_def(&db, module, "CanStore")),
-        storage_ty(&db, module, boxed_word),
-        vec![boxed_word],
-    );
-    assert!(matches!(
-        solve(&db, env, canonical_goal(&db, can_store)),
-        Solution::Unique {
+    for name in ["CanStore", "CanWrite"] {
+        let access = Pred::in_class(
+            &db,
+            ClassId::User(class_def(&db, module, name)),
+            storage_ty(&db, module, boxed_word),
+            vec![boxed_word],
+        );
+        let Solution::Unique {
             evidence: Evidence::Derived {
-                kind: DerivedClauseKind::CanStore { .. },
-                sub_evidence,
-                ..
+                kind, sub_evidence, ..
             },
             ..
-        } if matches!(
-            sub_evidence.as_slice(),
-            [Evidence::Instance { .. }, Evidence::Instance { .. }]
-        )
-    ));
+        } = solve(&db, env, canonical_goal(&db, access))
+        else {
+            panic!("missing derived {name}")
+        };
+        assert!(matches!(
+            (name, kind),
+            ("CanStore", DerivedClauseKind::CanStore { .. })
+                | ("CanWrite", DerivedClauseKind::CanWrite { .. })
+        ));
+        let word = Ty::word(&db);
+        let expected = [
+            Pred::in_class(
+                &db,
+                ClassId::User(class_def(&db, module, name)),
+                storage_ty(&db, module, word),
+                vec![word],
+            ),
+            Pred::in_class(
+                &db,
+                ClassId::User(class_def(&db, module, "StorageSize")),
+                word,
+                vec![],
+            ),
+        ]
+        .map(|pred| match solve(&db, env, canonical_goal(&db, pred)) {
+            Solution::Unique { evidence, .. } => evidence,
+            other => panic!("missing parameter evidence: {other:?}"),
+        });
+        assert_eq!(sub_evidence, expected);
+    }
 
     let boxed_bool = adt_ty(&db, module, "Box", vec![Ty::bool(&db)]);
     let unsupported = Pred::in_class(

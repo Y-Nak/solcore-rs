@@ -1432,11 +1432,14 @@ impl<'db> TypeckDiagnosticCollector<'db> {
             canonical_goal_with_allowed(self.db, pred, Vec::new()),
         );
         if let Solution::Unique { evidence, .. } = &report.solution {
-            if let Some(crate::solver::DerivedCanStoreImplementationFailure {
+            if let Some(crate::solver::DerivedStorageImplementationFailure {
                 pred: implementation_pred,
                 report: implementation_report,
-            }) = crate::solver::derived_can_store_implementation_failure(self.db, evidence)
-            {
+            }) = crate::solver::derived_storage_implementation_failure(
+                self.db,
+                evidence,
+                crate::solver::StorageAccess::Read,
+            ) {
                 self.push_contract_field_constraint_diagnostic(
                     field,
                     implementation_pred,

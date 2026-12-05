@@ -131,13 +131,14 @@ pub(super) struct DerivedAbiKey<'db> {
 pub(super) enum DerivedStorageFamily {
     Size,
     CanStore,
+    CanWrite,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct DerivedStorageKey<'db> {
     pub(super) adt: DefId<'db>,
     pub(super) family: DerivedStorageFamily,
-    /// `StorageSize` context class for CanStore; absent for StorageSize itself.
+    /// Size class for derived readers and writers. StorageSize itself needs none.
     pub(super) storage_size: Option<DefId<'db>>,
     pub(super) method: String,
     pub(super) pred: Pred<'db>,

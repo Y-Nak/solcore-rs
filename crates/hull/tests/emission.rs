@@ -925,7 +925,7 @@ fn regressions_storage_storage_index_compound(fixture: Fixture<&str>) {
             function0,
             &[
                 ":= __solcore_storage_hash2(1, main_StorageIndexCompound_next_",
-                "CanStore_store_",
+                "CanWrite_write_",
                 "($storage_index_slot_",
                 ", Add_add_",
                 "(CanStore_load_",
@@ -987,7 +987,7 @@ fn regressions_storage_storage_index_order(fixture: Fixture<&str>) {
             &[
                 "$storage_index_slot_",
                 ":= __solcore_storage_hash2(1, main_StorageIndexOrder_next_",
-                "CanStore_store_",
+                "CanWrite_write_",
                 "($storage_index_slot_",
                 ", main_StorageIndexOrder_next_",
             ],

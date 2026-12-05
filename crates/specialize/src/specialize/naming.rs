@@ -437,6 +437,11 @@ fn hash_derived_kind<'db>(
             hash_def_id(db, *adt, state);
             hash_def_id(db, *storage_size, state);
         }
+        DerivedClauseKind::CanWrite { adt, storage_size } => {
+            8u8.hash(state);
+            hash_def_id(db, *adt, state);
+            hash_def_id(db, *storage_size, state);
+        }
         DerivedClauseKind::Class {
             adt,
             class,

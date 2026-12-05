@@ -112,13 +112,13 @@ use derived_generic::{
     derived_generic_instance_plan_with_resolutions, derived_generic_plan_with_resolutions,
     imported_generic_class, local_adt_infos, local_generic_class, visible_generic_class,
 };
-pub(crate) use derived_storage::{
-    DerivedCanStoreImplementationFailure, contract_field_storage_predicate,
-    derived_can_store_implementation_failure,
-};
 use derived_storage::{
     DerivedStorageClauseSource, push_derived_storage_clauses, resolved_storage_clause_source,
     visible_storage_clause_source,
+};
+pub(crate) use derived_storage::{
+    DerivedStorageImplementationFailure, StorageAccess, contract_field_storage_predicate,
+    derived_storage_implementation_failure,
 };
 use display::{display_scheme_source, display_vars};
 use engine::{Answer, TabledEngine};
@@ -331,6 +331,13 @@ pub enum DerivedClauseKind<'db> {
         /// ADT whose storage instance was synthesized.
         adt: DefId<'db>,
         /// `StorageSize` class used by the synthesized instance context.
+        storage_size: DefId<'db>,
+    },
+    /// Concrete `storage<T>: CanWrite<T>` impl backed by the Generic representation.
+    CanWrite {
+        /// ADT whose write instance was synthesized.
+        adt: DefId<'db>,
+        /// Size evidence used to locate the representation's fields.
         storage_size: DefId<'db>,
     },
     /// Class instance requested by an ADT `derive` attribute.

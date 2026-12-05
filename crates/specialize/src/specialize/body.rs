@@ -190,8 +190,12 @@ impl<'db> BodyIndex<'db> {
                     .or_insert_with(|| solved.evidence.clone());
                 continue;
             }
-            let hir_ty::ObligationSource::ClassMethod { body, expr } = obligation.source else {
-                continue;
+            let (body, expr) = match obligation.source {
+                hir_ty::ObligationSource::ClassMethod { body, expr }
+                | hir_ty::ObligationSource::StorageWrite {
+                    body, place: expr, ..
+                } => (body, expr),
+                _ => continue,
             };
             index
                 .class_method_value_bindings
@@ -622,7 +626,9 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
                 self.call_expr(expr_id, *callee, args, ty, expr.span)?
             }
             ExprKind::Field { base, field } => {
-                if let Some((slot, field_ty)) = self.struct_storage_field_ref(expr_id, expr.span) {
+                if let Some((slot, field_ty)) =
+                    self.struct_storage_field_ref(expr_id, "CanStore", expr.span)
+                {
                     self.resolved_contract_field_class_call(
                         "CanStore",
                         "load",
@@ -1893,6 +1899,7 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
     fn struct_storage_field_ref(
         &mut self,
         expr: Id<Expr<'db>>,
+        access_class: &str,
         span: Span<'db>,
     ) -> Option<(MonoExpr<'db>, Ty<'db>)> {
         let base = self.struct_storage_field_base(expr)?;
@@ -1908,7 +1915,7 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
             .collect::<Vec<_>>();
         let struct_ty = self.subst.apply_ty(self.driver.db, self.expr_ty(base)?);
         let struct_ty = self.normalize_body_ty(struct_ty);
-        if !self.struct_storage_layout_is_derived(struct_ty, span) {
+        if !self.struct_storage_layout_is_derived(struct_ty, access_class, span) {
             return None;
         }
         let mut prefix = self.contract_field_tys(field_id, span)?;
@@ -1920,12 +1927,17 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
 
     /// Whether `struct_ty` is stored through the compiler-derived impls.
     ///
-    /// The derived `CanStore` impl stores the derived `Generic` representation
+    /// The derived reader and writer use the derived `Generic` representation
     /// of the struct, and the product impl of `std.StorageGeneric` places the
     /// fields of that representation one after another. A hand-written
-    /// `CanStore` or `Generic` impl may lay the fields out differently, so a
-    /// struct that has one is loaded and stored as a whole.
-    fn struct_storage_layout_is_derived(&mut self, struct_ty: Ty<'db>, span: Span<'db>) -> bool {
+    /// reader, writer or `Generic` impl may use a different layout, so a
+    /// handwritten operation must access the whole struct.
+    fn struct_storage_layout_is_derived(
+        &mut self,
+        struct_ty: Ty<'db>,
+        access_class: &str,
+        span: Span<'db>,
+    ) -> bool {
         let db = self.driver.db;
         let TyKind::Named {
             ctor: TyCtor::User(user),
@@ -1934,18 +1946,18 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
         else {
             return false;
         };
-        let (Some(storage_ty), Some(can_store)) = (
+        let (Some(storage_ty), Some(access)) = (
             self.canonical_std_adt_ty("storage", vec![struct_ty]),
-            self.visible_canonical_type_def("CanStore", hir_nameres::DefResolutionKind::Class),
+            self.visible_canonical_type_def(access_class, hir_nameres::DefResolutionKind::Class),
         ) else {
             return false;
         };
-        let pred = Pred::in_class(db, ClassId::User(can_store), storage_ty, vec![struct_ty]);
+        let pred = Pred::in_class(db, ClassId::User(access), storage_ty, vec![struct_ty]);
         if !matches!(
             self.driver
                 .solve_pred_in_module(pred, self.info.module, Some(span)),
             Some(Evidence::Derived {
-                kind: DerivedClauseKind::CanStore { .. },
+                kind: DerivedClauseKind::CanStore { .. } | DerivedClauseKind::CanWrite { .. },
                 ..
             })
         ) {
@@ -1978,12 +1990,12 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
         // The parser represents `s.f op= v` as `s.f = s.f op v`, so `op` is
         // `None` here and the right-hand side already reads the field.
         if op.is_none()
-            && let Some((slot, _)) = self.struct_storage_field_ref(lhs, lhs_span)
+            && let Some((slot, _)) = self.struct_storage_field_ref(lhs, "CanWrite", lhs_span)
         {
             let value = self.expr(rhs)?;
             let store = self.resolved_contract_field_class_call(
-                "CanStore",
-                "store",
+                "CanWrite",
+                "write",
                 vec![slot, value],
                 Ty::unit(self.driver.db),
                 span,
@@ -2562,9 +2574,9 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
                 }
             };
         }
-        let store = self.resolved_class_call(
-            "CanStore",
-            "store",
+        let store = self.resolved_contract_field_class_call(
+            "CanWrite",
+            "write",
             vec![slot_var.clone(), value],
             Ty::unit(self.driver.db),
             span,
@@ -3088,8 +3100,8 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
     }
 
     /// Resolves a synthesized contract-field call against the canonical class
-    /// that is visible in the source module. Unlike operator lowering, these
-    /// calls come from the compiler-generated FieldAccess instances and must
+    /// for this place. The writer is intrinsic to a storage reference even
+    /// if its name was omitted from a selective import. These calls must
     /// not consider unrelated reachable classes that happen to share a name.
     fn resolved_contract_field_class_call(
         &mut self,
@@ -3318,6 +3330,16 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
         name: &str,
         expected_kind: hir_nameres::DefResolutionKind,
     ) -> Option<DefId<'db>> {
+        // A synthesized storage write has the capability of std's storage type.
+        // A selective import need not name CanWrite to perform an indexed write.
+        if name == "CanWrite" && expected_kind == hir_nameres::DefResolutionKind::Class {
+            return self
+                .driver
+                .classes
+                .keys()
+                .copied()
+                .find(|def| is_canonical_std_def_named(self.driver.db, *def, name));
+        }
         let hir_nameres::Resolution::Def { def, kind } = self.visible_type_resolution(name)? else {
             return None;
         };

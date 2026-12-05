@@ -393,7 +393,7 @@ fn array_string_literals_use_memory_string_from_memory_and_storage_contexts(
                 .collect::<Vec<_>>()
         );
         assert!(
-            has_user_obligation(&db, &result, "CanStore", storage_string, &[memory_string],),
+            has_user_obligation(&db, &result, "CanWrite", storage_string, &[memory_string],),
             "{name}: {:?}",
             result.obligations
         );
@@ -821,11 +821,13 @@ fn compound_storage_array_index_recognizes_parameter_handles(fixture: Fixture<&s
 
     let uint256 = canonical_std_adt_ty(&db, "uint256", Vec::new());
     let storage_uint256 = canonical_std_adt_ty(&db, "storage", vec![uint256]);
-    assert!(
-        has_user_obligation(&db, &result, "CanStore", storage_uint256, &[uint256],),
-        "{:?}",
-        result.obligations
-    );
+    for class in ["CanStore", "CanWrite"] {
+        assert!(
+            has_user_obligation(&db, &result, class, storage_uint256, &[uint256]),
+            "{:?}",
+            result.obligations
+        );
+    }
 }
 
 #[dir_test(dir: "$CARGO_MANIFEST_DIR/tests/fixtures/inference/storage_index_numeric_guard_rejects_shadowed_uint_names", glob: "main.sol")]
@@ -953,7 +955,7 @@ fn storage_array_index_alias_and_literal_assignment_preserve_reference_types(
     let storage_word = canonical_std_adt_ty(&db, "storage", vec![Ty::word(&db)]);
     let word = Ty::word(&db);
     assert!(
-        has_user_obligation(&db, &alias_write, "CanStore", storage_word, &[word],),
+        has_user_obligation(&db, &alias_write, "CanWrite", storage_word, &[word],),
         "{:?}",
         alias_write.obligations
     );
@@ -974,7 +976,7 @@ fn storage_array_index_alias_and_literal_assignment_preserve_reference_types(
     let storage_word = canonical_std_adt_ty(&db, "storage", vec![Ty::word(&db)]);
     let word = Ty::word(&db);
     assert!(
-        has_user_obligation(&db, &result, "CanStore", storage_word, &[word]),
+        has_user_obligation(&db, &result, "CanWrite", storage_word, &[word]),
         "{:?}",
         result.obligations
     );

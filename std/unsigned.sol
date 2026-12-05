@@ -167,11 +167,17 @@ impl StorageType<uint8> {
     }
 }
 impl CanStore<storage<uint8>, uint8> {
-    function store(l: storage<uint8>, r: uint8) returns (()) {
-        StorageType.store(Typedef.rep(l), r);
+    function store(l: storage<uint8>, r: uint8) returns (()) where storage<uint8>: CanWrite<uint8> {
+        CanWrite.write(l, r);
     }
     function load(l: storage<uint8>) returns (uint8) {
         return StorageType.load(Typedef.rep(l));
+    }
+}
+
+impl CanWrite<storage<uint8>, uint8> {
+    function write(l: storage<uint8>, r: uint8) returns (()) {
+        StorageType.store(Typedef.rep(l), r);
     }
 }
 impl StorageCopy<uint8> {
@@ -353,11 +359,17 @@ impl StorageType<uint16> {
     }
 }
 impl CanStore<storage<uint16>, uint16> {
-    function store(l: storage<uint16>, r: uint16) returns (()) {
-        StorageType.store(Typedef.rep(l), r);
+    function store(l: storage<uint16>, r: uint16) returns (()) where storage<uint16>: CanWrite<uint16> {
+        CanWrite.write(l, r);
     }
     function load(l: storage<uint16>) returns (uint16) {
         return StorageType.load(Typedef.rep(l));
+    }
+}
+
+impl CanWrite<storage<uint16>, uint16> {
+    function write(l: storage<uint16>, r: uint16) returns (()) {
+        StorageType.store(Typedef.rep(l), r);
     }
 }
 impl StorageCopy<uint16> {
@@ -539,11 +551,17 @@ impl StorageType<uint32> {
     }
 }
 impl CanStore<storage<uint32>, uint32> {
-    function store(l: storage<uint32>, r: uint32) returns (()) {
-        StorageType.store(Typedef.rep(l), r);
+    function store(l: storage<uint32>, r: uint32) returns (()) where storage<uint32>: CanWrite<uint32> {
+        CanWrite.write(l, r);
     }
     function load(l: storage<uint32>) returns (uint32) {
         return StorageType.load(Typedef.rep(l));
+    }
+}
+
+impl CanWrite<storage<uint32>, uint32> {
+    function write(l: storage<uint32>, r: uint32) returns (()) {
+        StorageType.store(Typedef.rep(l), r);
     }
 }
 impl StorageCopy<uint32> {
@@ -725,11 +743,17 @@ impl StorageType<uint64> {
     }
 }
 impl CanStore<storage<uint64>, uint64> {
-    function store(l: storage<uint64>, r: uint64) returns (()) {
-        StorageType.store(Typedef.rep(l), r);
+    function store(l: storage<uint64>, r: uint64) returns (()) where storage<uint64>: CanWrite<uint64> {
+        CanWrite.write(l, r);
     }
     function load(l: storage<uint64>) returns (uint64) {
         return StorageType.load(Typedef.rep(l));
+    }
+}
+
+impl CanWrite<storage<uint64>, uint64> {
+    function write(l: storage<uint64>, r: uint64) returns (()) {
+        StorageType.store(Typedef.rep(l), r);
     }
 }
 impl StorageCopy<uint64> {
@@ -911,11 +935,17 @@ impl StorageType<uint128> {
     }
 }
 impl CanStore<storage<uint128>, uint128> {
-    function store(l: storage<uint128>, r: uint128) returns (()) {
-        StorageType.store(Typedef.rep(l), r);
+    function store(l: storage<uint128>, r: uint128) returns (()) where storage<uint128>: CanWrite<uint128> {
+        CanWrite.write(l, r);
     }
     function load(l: storage<uint128>) returns (uint128) {
         return StorageType.load(Typedef.rep(l));
+    }
+}
+
+impl CanWrite<storage<uint128>, uint128> {
+    function write(l: storage<uint128>, r: uint128) returns (()) {
+        StorageType.store(Typedef.rep(l), r);
     }
 }
 impl StorageCopy<uint128> {

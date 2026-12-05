@@ -192,6 +192,20 @@ pub enum TypeckDiagnostic {
         /// Span of the prior/generated definition source, when available.
         previous: Option<LabelSpan>,
     },
+    /// A write capability is absent for a whole storage mapping.
+    WholeMappingWrite {
+        /// Place or call requiring the write.
+        span: LabelSpan,
+    },
+    /// `SC0207`: a storage assignment has no writer.
+    MissingStorageWriter {
+        /// Span of the assigned place.
+        span: LabelSpan,
+        /// Storage reference type.
+        place: String,
+        /// Whether the storage library supplies the write trait.
+        trait_available: bool,
+    },
     /// `SC0207`: a trait constraint could not be solved.
     UnsatisfiedConstraint {
         /// Source span for the obligation that could not be solved.
@@ -766,6 +780,18 @@ impl TypeckDiagnostic {
                 };
                 diagnostic.with_note("rename or remove the duplicate type definition")
             }
+            TypeckDiagnostic::WholeMappingWrite { span } => Diagnostic::error("a mapping cannot be assigned as a whole")
+                .with_code(DiagnosticCode::TYPECK_UNSATISFIED_CONSTRAINT)
+                .with_primary_label_span(span.clone(), Some("whole mapping write")),
+            TypeckDiagnostic::MissingStorageWriter { span, place, trait_available } =>
+                Diagnostic::error(format!("no matching writer for assignment to `{place}`"))
+                    .with_code(DiagnosticCode::TYPECK_UNSATISFIED_CONSTRAINT)
+                    .with_primary_label_span(span.clone(), Some("this assignment needs a writer"))
+                    .with_note(if *trait_available {
+                        "no matching `CanWrite` or specific `Assign` implementation for this assignment"
+                    } else {
+                        "the `CanWrite` trait is not available for this storage reference"
+                    }),
             TypeckDiagnostic::UnsatisfiedConstraint { span, pred } => {
                 // Operators inside `unchecked` desugar to std.unchecked traits,
                 // which are only visible through an explicit import.

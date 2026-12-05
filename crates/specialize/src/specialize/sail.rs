@@ -2126,7 +2126,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
     }
 
     /// `base[index] = value` at a collection in storage: the place is taken
-    /// once and kept, then `CanStore.store` writes to it. The parser writes
+    /// once and kept, then `CanWrite.write` writes to it. The parser writes
     /// `base[index] op= value` as `base[index] = base[index] op value`, and
     /// that read is of the kept place.
     fn storage_index_store(
@@ -2154,7 +2154,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         let value = value?;
         let unit = Ty::unit(db);
         let store_ty = Ty::function(db, vec![place_ty, self.sem_ty(body, rhs)?], unit);
-        let callee = self.field_method("CanStore", "store", store_ty)?;
+        let callee = self.field_method("CanWrite", "write", store_ty)?;
         let store = node(
             "call",
             vec![
@@ -3312,6 +3312,7 @@ fn derived_kind(kind: &DerivedClauseKind<'_>) -> &'static str {
         DerivedClauseKind::AbiDecode { .. } => "AbiDecode",
         DerivedClauseKind::StorageSize { .. } => "StorageSize",
         DerivedClauseKind::CanStore { .. } => "CanStore",
+        DerivedClauseKind::CanWrite { .. } => "CanWrite",
         DerivedClauseKind::Class { .. } => "Class",
         DerivedClauseKind::Closure => "Closure",
     }

@@ -114,10 +114,10 @@ Fixed-size arrays `T[k]` are rejected.
 Element access:
 
 - `a[i]` and `a[i] = v` on memory arrays go through the `RValueIdxAccess`,
-  `LValueIdxAccess` and `CanStore` instances.
+  `LValueIdxAccess`, `CanStore` and `CanWrite` instances.
 - `lidx(a, i)` checks the bounds and returns a `memref<T>`, a reference to one
-  element. `CanStore` reads and writes through it, and it can be passed to a
-  function.
+  element. `CanStore.load` reads it and `CanWrite.write` writes it. A function
+  can take that reference as an argument.
 - `memref` is sealed: its constructor is not exported and it has no
   `Typedef<word>` instance, so a reference cannot be built from an address,
   offset, or stored in an array. A `memory<T>` pointer is not a writable cell.
@@ -125,6 +125,11 @@ Element access:
 - `a.length` reads `Length.length(a)` unless the value has a `length` field.
 - `push` and `pop` exist only for storage arrays; memory arrays have a fixed
   length.
+
+A storage assignment needs a `CanWrite<reference, value>` impl.
+`CanStore.store` takes that same capability. A whole mapping has no writer.
+Loading a mapping returns its storage reference, which can be passed around
+and used to read or write an individual entry.
 
 Slices:
 
