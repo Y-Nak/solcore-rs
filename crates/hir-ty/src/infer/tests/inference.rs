@@ -6,6 +6,16 @@ fn companion_source(fixture: &Fixture<&str>, name: &str) -> String {
         .expect("companion inference source")
 }
 
+#[dir_test(dir: "$CARGO_MANIFEST_DIR/../parser/tests/fixtures/corpus/fail/test/examples/spec", glob: "**/051expreturn.sol")]
+fn unsafe_cast_cannot_produce_an_unassigned_generic_result(fixture: Fixture<&str>) {
+    let db = TestDb::default();
+    let module = parse_module(&db, fixture.content());
+    let (_, result) = infer_function(&db, module, "unsafeCast");
+    assert!(result.diagnostics.iter().any(|diagnostic| matches!(
+        diagnostic, TypeckDiagnostic::UnassignedLocal { name, .. } if name == "res"
+    )));
+}
+
 #[test]
 fn inline_yul_functions_cannot_shadow_builtins() {
     for name in ["add", "sstore", "stop", "revert", "memoryguard", "clz"] {

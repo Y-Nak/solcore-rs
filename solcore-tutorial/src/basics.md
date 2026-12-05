@@ -32,6 +32,10 @@ You will learn how to write them in the [next chapter](tests.md).
 `let result: uint256 = value;` introduces a local binding with an explicit type.
 It exists only during the call and can be reassigned.
 
+A local declared without an initializer must be assigned on every path to a read, including a read that captures it in a lambda.
+An assignment in an assembly block counts, and a compound assignment reads the old value first.
+A data type with exactly one fieldless constructor, such as `Proxy<T>`, already has its only value at declaration.
+
 `double` is a top-level helper.
 Its parameter and return types are part of its declaration, and the contract calls it by name.
 It is not a public contract method.

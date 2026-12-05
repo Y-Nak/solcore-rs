@@ -51,6 +51,7 @@ use crate::{
 mod comptime;
 mod coverage_adapter;
 mod ctx;
+mod definite_assignment;
 mod desugar_view;
 mod diagnostics;
 mod expr;

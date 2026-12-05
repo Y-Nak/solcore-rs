@@ -19,6 +19,7 @@ pub(super) struct InferCtx<'db> {
     pub(super) type_var_names: Vec<String>,
     pub(super) expr_resolutions:
         FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), hir_nameres::Resolution<'db>>,
+    pub(super) assembly_resolutions: Vec<hir_nameres::BodyAssemblyResolution<'db>>,
     pub(super) pat_resolutions:
         FxHashMap<(FuncBody<'db>, Id<Pat<'db>>), hir_nameres::Resolution<'db>>,
     pub(super) param_tys: FxHashMap<(FuncBody<'db>, u32), InferTy<'db>>,
@@ -100,6 +101,7 @@ impl<'db> InferCtx<'db> {
             type_vars,
             type_var_names,
             expr_resolutions,
+            assembly_resolutions: ctx.name_resolution.assembly,
             pat_resolutions,
             param_tys,
             let_tys: FxHashMap::default(),
@@ -145,6 +147,7 @@ impl<'db> InferCtx<'db> {
             self.check_ambiguous_integer_literals();
         }
         self.default_root_integer_literals();
+        self.check_definite_assignment();
         let poisoned_exprs = self.poisoned_exprs.clone();
         let poisoned_pats = self.poisoned_pats.clone();
         let root_scheme = self.inferred_root_scheme();

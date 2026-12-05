@@ -38,7 +38,7 @@ contract C {
         return x;
     }
     function main() public {
-        let p: (word, word, word, ());
+        let p: (word, word, word, ()) = (0, 0, 0, ());
         let x: word = Nth.nth(@Zero, p);
         let y: word = Nth.nth(@Succ<Zero>, p);
         let z: word = Nth.nth(@Succ<Succ<Zero>>, p);

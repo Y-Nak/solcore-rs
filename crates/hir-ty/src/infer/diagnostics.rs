@@ -247,6 +247,15 @@ pub enum TypeckDiagnostic {
         /// Predicate snapshot.
         pred: String,
     },
+    /// `SC0250`: a source local may be read before its first assignment.
+    UnassignedLocal {
+        /// The read, or the creation of a closure that captures the local.
+        span: LabelSpan,
+        /// The binder in the uninitialized declaration.
+        declaration: LabelSpan,
+        /// Source spelling of the local.
+        name: String,
+    },
     /// `SC0222`: a `return` appears before the final statement in a body.
     NonFinalReturn {
         /// Source span for the non-final return statement.
@@ -865,6 +874,12 @@ impl TypeckDiagnostic {
             .with_code(DiagnosticCode::TYPECK_SOLVER_FUEL_EXHAUSTED)
             .with_primary_label_span(span.clone(), Some("constraint originates here"))
             .with_help("simplify the impl chain or add a more direct impl"),
+            TypeckDiagnostic::UnassignedLocal { span, declaration, name } => {
+                Diagnostic::error(format!("local `{name}` may be read before it is assigned"))
+                    .with_code(DiagnosticCode::TYPECK_UNASSIGNED_LOCAL)
+                    .with_primary_label_span(span.clone(), Some("read here"))
+                    .with_secondary_label_span(declaration.clone(), Some("declared without an initializer"))
+            }
             TypeckDiagnostic::NonFinalReturn { span } => {
                 Diagnostic::error("illegal return statement")
                     .with_code(DiagnosticCode::TYPECK_NON_FINAL_RETURN_OR_INVALID_CONSTRUCTOR_PATTERN)
