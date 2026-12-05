@@ -18,9 +18,10 @@ use super::{
     dispatch_abi::{MethodParts, constructor_abi_roots, method_abi_roots},
     helpers::{
         find_contract_by_def, function_type_vars, ident_text, lower_normalized_function,
-        param_names, resolve_contract_item_types, type_var_bindings,
+        lower_result_items, param_names, resolve_contract_item_types, type_var_bindings,
     },
     std_abi::{AbiClass, StdAbiType},
+    unit_values::{is_unit, product_fields, unit_value_layout},
 };
 use crate::{
     ClassId, ClauseOrigin, Db, DerivedClauseKind, Pred, PredKind, TraitEnvId, Ty, TyCtor, TyKind,
@@ -30,6 +31,10 @@ use crate::{
         solver_answer_is_closed_over_goal,
     },
 };
+
+fn abi_value_layout<'db>(db: &'db dyn Db, ty: Ty<'db>) -> Ty<'db> {
+    unit_value_layout(db, ty).map_or(ty, |(wire, _)| wire)
+}
 
 const MAX_DERIVED_ABI_EVIDENCE: usize = 1_024;
 
@@ -132,7 +137,7 @@ pub fn contract_dispatch_surface_for_module<'db>(
     contract: ContractDef<'db>,
 ) -> DispatchSurface<'db> {
     let item_resolutions = resolve_contract_item_types(db, module);
-    contract_dispatch_surface_with_resolutions(db, module, &item_resolutions, contract)
+    contract_dispatch_surface_with_resolutions(db, module, item_resolutions, contract)
 }
 
 #[salsa::tracked(returns(clone))]
@@ -155,7 +160,7 @@ fn contract_dispatch_surface_by_def<'db>(
         };
     };
     let item_resolutions = resolve_contract_item_types(db, module);
-    contract_dispatch_surface_with_resolutions(db, module, &item_resolutions, contract)
+    contract_dispatch_surface_with_resolutions(db, module, item_resolutions, contract)
 }
 
 /// Returns diagnostics for every contract dispatch surface in a module.
@@ -297,7 +302,7 @@ pub(crate) fn module_manual_generic_abi_diagnostics<'db>(
             let lowered = lower_normalized_function(
                 db,
                 module,
-                &item_resolutions,
+                item_resolutions,
                 contract.def_id_value(db),
                 function,
                 &type_vars,
@@ -306,7 +311,25 @@ pub(crate) fn module_manual_generic_abi_diagnostics<'db>(
             if function.kind(db) == FuncKind::Function {
                 exposed_tys.push(lowered.ret);
             }
-            let args = crate::lower::product_ty(db, lowered.params.iter().copied());
+            let marker = if function.kind(db) == FuncKind::Constructor {
+                StdAbiType::ABITuple
+            } else {
+                StdAbiType::TupleValue
+            };
+            let wrap = |native| {
+                let ty = if function.kind(db) == FuncKind::Function {
+                    abi_value_layout(db, native)
+                } else {
+                    native
+                };
+                if product_fields(db, native).is_some() {
+                    marker.ty(db, vec![ty]).unwrap_or(ty)
+                } else {
+                    ty
+                }
+            };
+            let wire_params = lowered.params.iter().copied().map(wrap).collect::<Vec<_>>();
+            let args = crate::lower::product_ty(db, wire_params.iter().copied());
             let roots = if function.kind(db) == FuncKind::Function {
                 let name = crate::contract_dispatch_name_type_name(
                     &contract_name,
@@ -337,6 +360,12 @@ pub(crate) fn module_manual_generic_abi_diagnostics<'db>(
                 } else {
                     StdAbiType::NonPayable
                 };
+                let items = lower_result_items(db, module, item_resolutions, sig.ret, &type_vars);
+                let result = if matches!(items.as_slice(), [one] if is_unit(db, *one)) {
+                    lowered.ret
+                } else {
+                    crate::lower::product_ty(db, items.into_iter().map(wrap))
+                };
                 method_abi_roots(
                     db,
                     &classes,
@@ -346,13 +375,18 @@ pub(crate) fn module_manual_generic_abi_diagnostics<'db>(
                             .ty(db, Vec::new())
                             .unwrap_or_else(|| Ty::unknown(db)),
                         args,
-                        returns: lowered.ret,
-                        implementation: Ty::function(db, lowered.params.clone(), lowered.ret),
+                        returns: result,
+                        implementation: Ty::function(db, wire_params, result),
                     },
                 )
             } else if !lowered.params.is_empty() {
                 // Empty constructors do not emit an abi_decode call.
-                constructor_abi_roots(db, &classes, args)
+                constructor_abi_roots(
+                    db,
+                    &classes,
+                    args,
+                    crate::lower::product_ty(db, lowered.params.iter().copied()),
+                )
             } else {
                 Vec::new()
             };
@@ -644,8 +678,14 @@ fn contract_dispatch_surface_with_resolutions<'db>(
                     sig.span,
                     &abi_evidence,
                 );
-                let outputs =
-                    abi_outputs(db, lowered.ret, &mut diagnostics, sig.span, &abi_evidence);
+                let results = lower_result_items(db, module, item_resolutions, sig.ret, &type_vars);
+                let outputs = super::abi::abi_output_items(
+                    db,
+                    &results,
+                    &mut diagnostics,
+                    sig.span,
+                    &abi_evidence,
+                );
                 let signature = method_signature_string(
                     db,
                     &ident_text(db, &sig.name),

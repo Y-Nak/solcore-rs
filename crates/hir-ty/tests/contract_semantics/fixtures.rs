@@ -245,7 +245,7 @@ fn explicit_unit_product_members_are_rejected_at_public_boundaries_array_tuple()
 }
 
 #[test]
-fn explicit_unit_product_members_are_rejected_at_public_boundaries_constructor() {
+fn empty_tuple_value_in_constructor() {
     let roots = RootLayout::Separate;
     let (db, key) = contract_fixture(
         "explicit_unit_product_members_are_rejected_at_public_boundaries_constructor",
@@ -254,8 +254,12 @@ fn explicit_unit_product_members_are_rejected_at_public_boundaries_constructor()
     let module = parse_file_to_hir(&db, db.module_files[&key]).module(&db);
     let contract = contract_named(&db, module, "C");
     let surface = contract_dispatch_surface(&db, module, contract);
-    assert_diagnostics_contain(&surface.diagnostics, "SC0231", "explicit unit");
-    assert!(contract_abi_json(&db, module, contract).is_err());
+    assert!(surface.diagnostics.is_empty(), "{:?}", surface.diagnostics);
+    assert!(contract_abi_json(&db, module, contract).is_ok());
+    let DispatchConstructor::Explicit { inputs, .. } = &surface.constructor else {
+        panic!("expected constructor")
+    };
+    assert_param_shapes(inputs, &["tuple"]);
 }
 
 #[test]
@@ -273,7 +277,7 @@ fn explicit_unit_product_members_are_rejected_at_public_boundaries_nested_array_
 }
 
 #[test]
-fn explicit_unit_product_members_are_rejected_at_public_boundaries_parameter() {
+fn empty_tuple_value_in_parameter() {
     let roots = RootLayout::Separate;
     let (db, key) = contract_fixture(
         "explicit_unit_product_members_are_rejected_at_public_boundaries_parameter",
@@ -282,12 +286,14 @@ fn explicit_unit_product_members_are_rejected_at_public_boundaries_parameter() {
     let module = parse_file_to_hir(&db, db.module_files[&key]).module(&db);
     let contract = contract_named(&db, module, "C");
     let surface = contract_dispatch_surface(&db, module, contract);
-    assert_diagnostics_contain(&surface.diagnostics, "SC0231", "explicit unit");
-    assert!(contract_abi_json(&db, module, contract).is_err());
+    assert!(surface.diagnostics.is_empty(), "{:?}", surface.diagnostics);
+    assert!(contract_abi_json(&db, module, contract).is_ok());
+    assert_eq!(surface.methods[0].signature, "bad(())");
+    assert_param_shapes(&surface.methods[0].inputs, &["tuple"]);
 }
 
 #[test]
-fn explicit_unit_product_members_are_rejected_at_public_boundaries_return_tuple() {
+fn empty_tuple_value_in_return_tuple() {
     let roots = RootLayout::Separate;
     let (db, key) = contract_fixture(
         "explicit_unit_product_members_are_rejected_at_public_boundaries_return_tuple",
@@ -296,12 +302,13 @@ fn explicit_unit_product_members_are_rejected_at_public_boundaries_return_tuple(
     let module = parse_file_to_hir(&db, db.module_files[&key]).module(&db);
     let contract = contract_named(&db, module, "C");
     let surface = contract_dispatch_surface(&db, module, contract);
-    assert_diagnostics_contain(&surface.diagnostics, "SC0231", "explicit unit");
-    assert!(contract_abi_json(&db, module, contract).is_err());
+    assert!(surface.diagnostics.is_empty(), "{:?}", surface.diagnostics);
+    assert!(contract_abi_json(&db, module, contract).is_ok());
+    assert_param_shapes(&surface.methods[0].outputs, &["tuple(uint256,tuple)"]);
 }
 
 #[test]
-fn explicit_unit_product_members_are_rejected_at_public_boundaries_tuple() {
+fn empty_tuple_value_in_tuple() {
     let roots = RootLayout::Separate;
     let (db, key) = contract_fixture(
         "explicit_unit_product_members_are_rejected_at_public_boundaries_tuple",
@@ -310,8 +317,10 @@ fn explicit_unit_product_members_are_rejected_at_public_boundaries_tuple() {
     let module = parse_file_to_hir(&db, db.module_files[&key]).module(&db);
     let contract = contract_named(&db, module, "C");
     let surface = contract_dispatch_surface(&db, module, contract);
-    assert_diagnostics_contain(&surface.diagnostics, "SC0231", "explicit unit");
-    assert!(contract_abi_json(&db, module, contract).is_err());
+    assert!(surface.diagnostics.is_empty(), "{:?}", surface.diagnostics);
+    assert!(contract_abi_json(&db, module, contract).is_ok());
+    assert_eq!(surface.methods[0].signature, "bad(((),uint256))");
+    assert_param_shapes(&surface.methods[0].inputs, &["tuple(tuple,uint256)"]);
 }
 
 #[test]

@@ -18,6 +18,7 @@ export {
     RunDispatch,
     Selector,
     SigString,
+    TupleValue(*),
     do_exec,
     fallback_default_implementation,
     selector_matches,
@@ -131,6 +132,46 @@ impl ABITypeString<()> {
 impl<a, b> ABITypeString<(a, b)> where a: SigString, b: SigString {
     function typeStr(x: Proxy<(a, b)>) returns (string) {
         return "(" + SigString.sigStr(x) + ")";
+    }
+}
+
+// A tuple used as an ABI value. Decoding retains the boundary for callbacks
+// and for lazy array elements. ABITuple is the underlying wire descriptor.
+enum TupleValue<t> {
+    TupleValue(t)
+}
+
+impl<t> SigString<TupleValue<t>> where t: SigString {
+    function sigStr(p: Proxy<TupleValue<t>>) returns (string) {
+        return "(" + sigStr(@t) + ")";
+    }
+}
+
+impl<t> ABIAttribs<TupleValue<t>> where t: ABIAttribs {
+    function headSize(p: Proxy<TupleValue<t>>) returns (word) {
+        return ABIAttribs.headSize(@ABITuple<t>);
+    }
+    function isStatic(p: Proxy<TupleValue<t>>) returns (bool) {
+        return ABIAttribs.isStatic(@t);
+    }
+}
+
+impl<t> ABIEncode<TupleValue<t>> where t: ABIAttribs, t: ABIEncode {
+    function encodeInto(x: TupleValue<t>, base: word, offset: word, tail: word) returns (word) {
+        match (x) {
+            case TupleValue(v) {
+                return ABIEncode.encodeInto(ABITuple(v), base, offset, tail);
+            }
+        }
+    }
+}
+
+impl<t, reader> ABIDecode<ABIDecoder<TupleValue<t>, reader>, TupleValue<t>>
+where reader: WordReader, t: ABIAttribs, ABIDecoder<t, reader>: ABIDecode<t> {
+    function decode(d: ABIDecoder<TupleValue<t>, reader>, offset: word) returns (TupleValue<t>) {
+        let inner: ABIDecoder<ABITuple<t>, reader> = ABIDecoder(getReader(d));
+        let value: t = ABIDecode.decode(inner, offset);
+        return TupleValue(value);
     }
 }
 

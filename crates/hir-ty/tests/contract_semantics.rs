@@ -538,8 +538,12 @@ fn dispatch_surface_tracks_public_private_constructor_and_fallback(fixture: Fixt
     assert!(surface.methods[0].payable);
     assert_eq!(surface.methods[0].signature, "pay(uint256)");
     assert_eq!(surface.methods[0].selector.to_hex(), "0xc290d691");
-    assert_eq!(surface.methods[0].outputs[0].ty.to_string(), "uint256");
-    assert_eq!(surface.methods[0].outputs[1].ty.to_string(), "bool");
+    let [tuple] = surface.methods[0].outputs.as_slice() else {
+        panic!("expected one tuple output")
+    };
+    assert_eq!(tuple.ty.to_string(), "tuple");
+    assert_eq!(tuple.components[0].ty.to_string(), "uint256");
+    assert_eq!(tuple.components[1].ty.to_string(), "bool");
 }
 
 #[dir_test(dir: "$CARGO_MANIFEST_DIR/tests/fixtures/contract_semantics/abi_json_public_function_shape", glob: "main.sol")]

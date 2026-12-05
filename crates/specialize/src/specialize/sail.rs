@@ -484,7 +484,25 @@ impl<'db> Writer<'db> {
                         ("adt", s(self.def_name(user.def))),
                         ("args", self.tys(args)?),
                     ])),
-                    UserTyCtorKind::Alias => refuse("a type alias left in a type"),
+                    UserTyCtorKind::Alias => {
+                        // Inferred signatures are normalized, but an explicit proxy or
+                        // constructor annotation can still contain a source alias.
+                        let module = parse_file_to_hir(db, user.def.file(db)).module(db);
+                        let resolution = self
+                            .driver
+                            .try_module_resolution(module)
+                            .ok_or("the defining module of a type alias is unavailable")?;
+                        let expanded = hir_ty::normalize_ty_aliases(
+                            db,
+                            module,
+                            &resolution.item_resolutions,
+                            ty,
+                        );
+                        if !expanded.errors.is_empty() || expanded.value == ty {
+                            return refuse("a type alias could not be expanded");
+                        }
+                        self.ty(expanded.value)
+                    }
                     UserTyCtorKind::Contract => Ok(o(vec![
                         ("contract", s(self.def_name(user.def))),
                         ("args", self.tys(args)?),

@@ -44,6 +44,28 @@ fn minierc20_matches_golden_documents() {
 }
 
 #[test]
+fn imported_tuple_result_alias_has_a_complete_adapter_and_runtime() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/e2e/abi-tuple-imported-alias/main.sol");
+    let docs = emit_sail_documents(&input);
+    let main: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
+    let functions = main["functions"].as_array().unwrap();
+    let [.., adapter, runtime] = functions.as_slice() else {
+        panic!("missing dispatch functions");
+    };
+    assert_eq!(adapter["name"], "main:main.C.$solcore$dispatch$adapter$a");
+    assert_eq!(
+        adapter["origin"]["generated"],
+        serde_json::json!({"kind": "ContractDispatchAdapter", "from": "main:main.C"})
+    );
+    assert!(adapter["body"].is_array());
+    assert!(runtime["body"].is_array());
+    let contract = &main["contracts"][0];
+    assert_eq!(contract["methods"][0]["function"], "main:main.C.a");
+    assert_eq!(contract["runtime"], runtime["name"]);
+}
+
+#[test]
 fn returning_fixture_names_its_payable_fallback() {
     let input =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sail/returning/main.sol");
@@ -373,6 +395,18 @@ fn check_sail_documents(docs: &BTreeMap<String, String>, unresolved: Option<&str
             (library.to_owned(), doc)
         })
         .collect();
+    for doc in docs.values() {
+        for f in doc["functions"].as_array().unwrap() {
+            if f["origin"]["generated"]["kind"] == "ContractDispatchAdapter" {
+                assert!(
+                    f["body"].is_array(),
+                    "incomplete ABI adapter {}: {}",
+                    f["name"],
+                    f["refused"]
+                );
+            }
+        }
+    }
     let refused: Vec<_> = docs
         .values()
         .flat_map(|doc| doc["impls"].as_array().unwrap())

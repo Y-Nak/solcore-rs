@@ -5,6 +5,7 @@ use hir::{
     ast::{
         function::FuncParam,
         item::{ContractDef, FunctionDef, Item, Module},
+        ty::{TypeRef, TypeRefKind},
     },
     nameres as hir_nameres,
     nameres::param_bindings,
@@ -12,6 +13,36 @@ use hir::{
 use nameres::module_id_for_source_file;
 
 use crate::{Db, LoweredFunction, lower_normalized_function_with_inferred_signature};
+
+/// Public signatures preserve the written outer result list, including a singleton.
+pub(crate) fn written_result_items<'a, 'db>(
+    db: &'db dyn Db,
+    ret: &'a TypeRef<'db>,
+) -> &'a [TypeRef<'db>] {
+    match ret.kind(db) {
+        TypeRefKind::Tuple { elems } => elems.atom(),
+        _ => std::slice::from_ref(ret),
+    }
+}
+
+pub(super) fn lower_result_items<'db>(
+    db: &'db dyn Db,
+    module: Module<'db>,
+    facts: &hir_nameres::ItemResolutionFacts<'db>,
+    ret: Option<TypeRef<'db>>,
+    type_vars: &[hir_nameres::TypeVarBinding<'db>],
+) -> Vec<crate::Ty<'db>> {
+    let Some(ret) = ret else { return Vec::new() };
+    let lower = crate::TypeLowering::from_item_resolutions(
+        db,
+        facts,
+        crate::BinderEnv::from_type_vars(type_vars),
+    );
+    written_result_items(db, &ret)
+        .iter()
+        .map(|&item| crate::normalize_ty_aliases(db, module, facts, lower.lower_type(item)).value)
+        .collect()
+}
 
 pub(super) fn lower_normalized_function<'db>(
     db: &'db dyn Db,
@@ -41,7 +72,8 @@ pub(super) fn lower_normalized_function<'db>(
     )
 }
 
-pub(super) fn resolve_contract_item_types<'db>(
+#[salsa::tracked(returns(ref))]
+pub(crate) fn resolve_contract_item_types<'db>(
     db: &'db dyn Db,
     module: Module<'db>,
 ) -> hir_nameres::ItemResolutionFacts<'db> {

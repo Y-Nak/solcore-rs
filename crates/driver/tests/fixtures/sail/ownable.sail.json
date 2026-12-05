@@ -2,12 +2,12 @@
  "format": "solcore.sail/1",
  "library": "main",
  "compiler": "solcore-rs 0.1.0-alpha",
- "hash": "1e6a75e0652ffc6529d307c433161a2e44ac047d46be4845266575c7c5116100",
+ "hash": "c3745dee14f0e81fe111d4b19c716c117f9594bc34b90ce827876728f0108780",
  "sources": [
   {"module":["main"],"path":"main.sol","hash":"293744b766bc55a4334d5de7ac85fd52fba1e6120b1e81d55413e6a08b12e499"}
  ],
  "depends": [
-  {"library":"std","hash":"8d4bc183679b81843d1073acefc27399b54077f0749d4590f6fc0d470d83fd74"}
+  {"library":"std","hash":"251ed3be4795e0c04fd5dd93ff09a7ac8531df64f7b16a0988fea7f8edb5e347"}
  ],
  "adts": [
   {"name":"main:main.DispatchNameTy_Ownable_getOwner","typeParams":[],"derives":[],"ctors":[]},

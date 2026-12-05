@@ -1591,7 +1591,35 @@ contract TupleSelector {
 }
 
 #[test]
-fn dispatch_selector_patch_uses_identity_safe_method_markers() {
+fn generated_dispatch_respects_an_independent_selector_instance() {
+    let output = specialize_src_with_std(include_str!(
+        "../../../tests/e2e/abi-tuple-selector/main.sol"
+    ));
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let helper = output
+        .module
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MonoItem::Function(f)
+                if f.name.starts_with("dispatch_selector_matches")
+                    && f.name.contains("XDispatchNameTy_Pair_trapX") =>
+            {
+                Some(f)
+            }
+            _ => None,
+        })
+        .expect("selector_matches for the handwritten Selector");
+    // The old pass matched Pair.trap's marker inside this unrelated ADT
+    // and replaced the user's 0x12345678 with trap()'s metadata selector.
+    assert!(
+        stmts_have_number_literal(&helper.body, "305419896"),
+        "{helper:?}"
+    );
+}
+
+#[test]
+fn dispatch_selectors_preserve_distinct_method_identities() {
     let output = specialize_src_with_std(
         r#"
 pragma solcore;
@@ -1682,7 +1710,7 @@ contract A_B {
     assert!(
         f.name
             .contains(&hir_ty::contract_dispatch_name_type_name("D", "veryLong")),
-        "the direct ADT argument must exercise a later marker match: {}",
+        "the direct ADT argument must contain the other method name: {}",
         f.name
     );
     assert!(stmts_have_number_literal(&f.body, "3017696395"));

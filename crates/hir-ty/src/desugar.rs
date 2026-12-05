@@ -826,7 +826,7 @@ impl<'db> ModuleCollector<'db> {
                     self.type_ref(*elem);
                 }
             }
-            TypeRefKind::Error { .. } => {}
+            TypeRefKind::Resolved { .. } | TypeRefKind::Error { .. } => {}
         }
     }
 }
@@ -1094,7 +1094,7 @@ impl<'db> BodyCollector<'db> {
                     self.type_ref(*elem);
                 }
             }
-            TypeRefKind::Error { .. } => {}
+            TypeRefKind::Resolved { .. } | TypeRefKind::Error { .. } => {}
         }
     }
 }
