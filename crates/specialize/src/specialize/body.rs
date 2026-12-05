@@ -639,28 +639,22 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
                         .kind
                 } else if let Some(resolution) = self.expr_resolution(expr_id) {
                     match resolution {
-                        hir_nameres::Resolution::Ctor { ty: adt, index } => MonoExprKind::Con {
-                            ctor: MonoId {
-                                name: ctor_name(
-                                    self.driver.db,
-                                    self.driver.adts.get(&adt).map(|info| info.adt),
-                                    index,
-                                ),
-                                ty: mono_ty,
-                                span: expr.span,
-                            },
-                            args: Vec::new(),
-                        },
+                        hir_nameres::Resolution::Ctor { ty: adt, index } => self.constructor_value(
+                            ctor_name(
+                                self.driver.db,
+                                self.driver.adts.get(&adt).map(|info| info.adt),
+                                index,
+                            ),
+                            mono_ty,
+                            expr.span,
+                        ),
                         hir_nameres::Resolution::Builtin(
                             hir_nameres::BuiltinKind::Constructor(ctor),
-                        ) => MonoExprKind::Con {
-                            ctor: MonoId {
-                                name: builtin_ctor_name(ctor).to_owned(),
-                                ty: mono_ty,
-                                span: expr.span,
-                            },
-                            args: Vec::new(),
-                        },
+                        ) => self.constructor_value(
+                            builtin_ctor_name(ctor).to_owned(),
+                            mono_ty,
+                            expr.span,
+                        ),
                         hir_nameres::Resolution::ClassMethod { class, name } => {
                             let evidence = self
                                 .class_method_value_evidence(expr_id, class)
@@ -846,27 +840,17 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
         span: Span<'db>,
     ) -> MonoExprKind<'db> {
         match self.expr_resolution(expr_id) {
-            Some(hir_nameres::Resolution::Ctor { ty: adt, index }) => MonoExprKind::Con {
-                ctor: MonoId {
-                    name: ctor_name(
-                        self.driver.db,
-                        self.driver.adts.get(&adt).map(|info| info.adt),
-                        index,
-                    ),
-                    ty,
-                    span,
-                },
-                args: Vec::new(),
-            },
+            Some(hir_nameres::Resolution::Ctor { ty: adt, index }) => self.constructor_value(
+                ctor_name(
+                    self.driver.db,
+                    self.driver.adts.get(&adt).map(|info| info.adt),
+                    index,
+                ),
+                ty,
+                span,
+            ),
             Some(hir_nameres::Resolution::Builtin(hir_nameres::BuiltinKind::Constructor(ctor))) => {
-                MonoExprKind::Con {
-                    ctor: MonoId {
-                        name: builtin_ctor_name(ctor).to_owned(),
-                        ty,
-                        span,
-                    },
-                    args: Vec::new(),
-                }
+                self.constructor_value(builtin_ctor_name(ctor).to_owned(), ty, span)
             }
             Some(hir_nameres::Resolution::Def {
                 def,
@@ -886,6 +870,60 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
                 ty,
                 span,
             }),
+        }
+    }
+
+    /// A constructor with fields can be passed to higher-order code. Give the
+    /// callable the same body as a direct application to its formal parameters.
+    fn constructor_value(
+        &self,
+        name: String,
+        ty: MonoTy<'db>,
+        span: Span<'db>,
+    ) -> MonoExprKind<'db> {
+        let db = self.driver.db;
+        let TyKind::Function { params, ret } = ty.ty().kind(db) else {
+            return MonoExprKind::Con {
+                ctor: MonoId { name, ty, span },
+                args: Vec::new(),
+            };
+        };
+        let result = MonoTy::new_unchecked(*ret);
+        let mut formals = Vec::with_capacity(params.len());
+        let mut args = Vec::with_capacity(params.len());
+        for (index, param) in params.iter().enumerate() {
+            let name = format!("arg{index}");
+            let ty = MonoTy::new_unchecked(*param);
+            formals.push(MonoParam {
+                name: name.clone(),
+                ty,
+                span,
+                mode: ParamMode::from_bool(ty_is_comptime(db, *param)),
+            });
+            args.push(MonoExpr {
+                span,
+                ty,
+                kind: MonoExprKind::Var(MonoId { name, ty, span }),
+            });
+        }
+        MonoExprKind::Lambda {
+            name: specialize_name(db, &format!("$ctor_{name}"), &[ty.ty()]),
+            params: formals,
+            body: vec![MonoStmt {
+                span,
+                kind: MonoStmtKind::Return(Some(MonoExpr {
+                    span,
+                    ty: result,
+                    kind: MonoExprKind::Con {
+                        ctor: MonoId {
+                            name,
+                            ty: result,
+                            span,
+                        },
+                        args,
+                    },
+                })),
+            }],
         }
     }
 

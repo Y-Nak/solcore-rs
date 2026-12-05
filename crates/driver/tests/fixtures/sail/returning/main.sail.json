@@ -2,12 +2,12 @@
  "format": "solcore.sail/1",
  "library": "main",
  "compiler": "solcore-rs 0.1.0-alpha",
- "hash": "cab88d93bed3f1b45faa837e0d077b7c723ae2903189e40632b9dc06ebdcadd1",
+ "hash": "e47017b3b9ed9b7729bb49eba63b17f62b3200b27d450180d68eae5e6ef7180e",
  "sources": [
   {"module":["main"],"path":"main.sol","hash":"384ef6f86595fcdbcda471f5b5bfa8814f4d81aec3b8fb9e4b6e94d79df243eb"}
  ],
  "depends": [
-  {"library":"std","hash":"8d4bc183679b81843d1073acefc27399b54077f0749d4590f6fc0d470d83fd74"}
+  {"library":"std","hash":"50dd7a694cb897b11ee5589bd4fa7971f3581f4e0fc172f08f4a24ceaa3d344b"}
  ],
  "adts": [],
  "traits": [],

@@ -17,20 +17,31 @@ fn source(name: &str, ty: &IntegerType) -> String {
     let mut source = String::from(
         "pragma solcore;\nimport * from std;\nimport * from std.signed;\nimport * from std.unsigned;\n\
          import * from std.dispatch;\nimport * from std.Generic;\nimport * from std.ABIGeneric;\n\
-         import { mstore } from std.opcodes;\n\
+         import { mstore, sstore } from std.opcodes;\n\
          // #[scenario(\"integer_abi\")]\n// #[deploy(0x) -> success]\n",
     );
     let echo = format!("echo({name})");
     let pair = format!("pair({name},{name})");
     let array = format!("arrayLast({name}[])");
-    let scalar_methods = [echo.as_str(), "memoryDecode(uint256)", "encodeRaw(uint256)"];
+    let conversions = [
+        "encodeRaw(uint256)",
+        "construct(uint256)",
+        "indirect(uint256)",
+        "genericAbs(uint256)",
+        "fromWord(uint256)",
+        "loadSlot(uint256)",
+        "loadMemory(uint256)",
+    ];
     let mut values = vec![BigInt::from(0), BigInt::from(1), ty.max.clone()];
     if ty.signed {
         values.extend([ty.min.clone(), BigInt::from(-1)]);
     }
     for value in &values {
         let args = std::slice::from_ref(value);
-        for method in scalar_methods {
+        for method in [echo.as_str(), "memoryDecode(uint256)"]
+            .into_iter()
+            .chain(conversions)
+        {
             case(
                 &mut source,
                 method,
@@ -92,7 +103,7 @@ fn source(name: &str, ty: &IntegerType) -> String {
     );
 
     let dirty_padding = revert("DirtyHigherBitsForInteger()");
-    for (raw, normalized) in dirty_values(ty) {
+    for raw in dirty_values(ty) {
         let raw_arg = std::slice::from_ref(&raw);
         for method in [echo.as_str(), "memoryDecode(uint256)"] {
             case(
@@ -124,13 +135,15 @@ fn source(name: &str, ty: &IntegerType) -> String {
             &dirty_padding,
             "reject dirty calldata array padding",
         );
-        case(
-            &mut source,
-            "encodeRaw(uint256)",
-            raw_arg,
-            &success(&[normalized]),
-            "normalize dirty internal word",
-        );
+        for method in conversions {
+            case(
+                &mut source,
+                method,
+                raw_arg,
+                &dirty_padding,
+                "reject noncanonical construction",
+            );
+        }
     }
     write!(source, r#"contract IntegerAbi {{
     function echo(x: {name}) public returns ({name}) {{ return x; }}
@@ -139,6 +152,31 @@ fn source(name: &str, ty: &IntegerType) -> String {
     }}
     function encodeRaw(raw: uint256) public returns ({name}) {{
         return Typedef.abs(Typedef.rep(raw));
+    }}
+    function construct(raw: uint256) public returns (uint256) {{
+        return uint256(Typedef.rep({name}(Typedef.rep(raw))));
+    }}
+    function indirect(raw: uint256) public returns (uint256) {{
+        let conversion: function(word) returns ({name}) = {name};
+        return uint256(Typedef.rep(apply(conversion, Typedef.rep(raw))));
+    }}
+    function genericAbs(raw: uint256) public returns (uint256) {{
+        let value: {name} = abstractWord(Typedef.rep(raw));
+        return uint256(Typedef.rep(value));
+    }}
+    function fromWord(raw: uint256) public returns (uint256) {{
+        let value: {name} = Num.fromWord(Typedef.rep(raw));
+        return uint256(Typedef.rep(value));
+    }}
+    function loadSlot(raw: uint256) public returns (uint256) {{
+        sstore(0, Typedef.rep(raw));
+        let value: {name} = StorageType.load(0);
+        return uint256(Typedef.rep(value));
+    }}
+    function loadMemory(raw: uint256) public returns (uint256) {{
+        let a: memory<DynArray<{name}>> = new {name}[](1);
+        mstore(Typedef.rep(a) + 32, Typedef.rep(raw));
+        return uint256(Typedef.rep(a[uint256(0)]));
     }}
     function pair(a: {name}, b: {name}) public returns ({name}, {name}) {{ return (a, b); }}
     function memoryPair(a: uint256, b: uint256) public returns ({name}, {name}) {{
@@ -158,24 +196,27 @@ fn source(name: &str, ty: &IntegerType) -> String {
         return abi_decode(encoded, @{name}, @MemoryWordReader);
     }}
 }}
+
+function apply<t>(f: function(word) returns (t), w: word) returns (t) {{ return f(w); }}
+function abstractWord<t>(w: word) returns (t) where t: Typedef<word> {{ return Typedef.abs(w); }}
 "#).unwrap();
     source
 }
 
-fn dirty_values(ty: &IntegerType) -> Vec<(BigInt, BigInt)> {
+fn dirty_values(ty: &IntegerType) -> Vec<BigInt> {
     if ty.bits == 256 {
         return Vec::new();
     }
     let modulus = BigInt::from(1) << ty.bits;
-    let mut values = vec![(&modulus + 1, BigInt::from(1))];
+    let mut values = vec![&modulus + 1];
     if ty.signed {
         values.extend([
-            (&modulus - 1, BigInt::from(-1)), // Missing sign extension of -1.
-            (-&ty.min, ty.min.clone()),       // Missing sign extension of the minimum.
-            (&ty.min - 1, ty.max.clone()),    // Ones above a positive sign bit.
+            &modulus - 1, // Missing sign extension of -1.
+            -&ty.min,     // Missing sign extension of the minimum.
+            &ty.min - 1,  // Ones above a positive sign bit.
         ]);
     } else {
-        values.push((BigInt::from(-1), ty.max.clone()));
+        values.extend([modulus, BigInt::from(-1)]);
     }
     values
 }
