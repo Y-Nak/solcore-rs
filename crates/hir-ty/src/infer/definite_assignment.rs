@@ -93,23 +93,18 @@ impl<'db> InferCtx<'db> {
         check.stmts(stmts, &mut Flow::entry());
     }
 
-    fn singleton_local(&mut self, body: FuncBody<'db>, stmt: Id<Stmt<'db>>) -> bool {
-        let ty = self.let_ty(body, stmt);
-        let ty = self.engine.resolve(ty);
-        let InferTy::Named {
-            ctor:
-                TyCtor::User(UserTyCtor {
-                    kind: UserTyCtorKind::Adt,
-                    def,
-                }),
-            ..
-        } = self.normalize_aliases(ty)
-        else {
-            return false;
-        };
-        self.lookup_adt_info(def).is_some_and(
-            |info| matches!(info.adt.ctors(self.db).as_slice(), [ctor] if ctor.field_count == 0),
-        )
+    fn singleton_type(&mut self, ty: InferTy<'db>) -> bool {
+        match ty {
+            InferTy::Named { ctor: TyCtor::Builtin(BuiltinTyCtor::Unit), args } => args.is_empty(),
+            InferTy::Tuple(elems) => elems.is_empty(),
+            InferTy::Named {
+                ctor: TyCtor::User(UserTyCtor { kind: UserTyCtorKind::Adt, def }),
+                ..
+            } => self.lookup_adt_info(def).is_some_and(
+                |info| matches!(info.adt.ctors(self.db).as_slice(), [ctor] if ctor.field_count == 0),
+            ),
+            _ => false,
+        }
     }
 }
 
@@ -175,9 +170,26 @@ impl<'db> BodyCheck<'_, 'db> {
                     init: Some(expr), ..
                 }
                 | StmtKind::Expr(expr) => self.expr(*expr, flow),
-                StmtKind::Let { init: None, .. } => {
-                    if let Some(locals) = &mut flow.next
-                        && !self.ctx.singleton_local(self.body, stmt)
+                StmtKind::Let {
+                    init: None,
+                    ty,
+                    comptime,
+                    name,
+                } => {
+                    let inferred = self.ctx.let_ty(self.body, stmt);
+                    let inferred = self.ctx.engine.resolve(inferred);
+                    let inferred = self.ctx.normalize_aliases(inferred);
+                    if comptime.is_some()
+                        || ty.is_some() && matches!(inferred, InferTy::Comptime(_))
+                    {
+                        self.ctx
+                            .diagnostics
+                            .push(TypeckDiagnostic::MissingComptimeInitializer {
+                                span: self.ctx.stmt_label_span(self.body, stmt),
+                                name: ident_text(db, name),
+                            });
+                    } else if let Some(locals) = &mut flow.next
+                        && !self.ctx.singleton_type(inferred)
                     {
                         locals.insert(stmt);
                     }
@@ -359,12 +371,7 @@ impl<'db> BodyCheck<'_, 'db> {
                 }
                 YulStmtKind::Expr(expr) => {
                     self.yul_expr(expr, flow);
-                    if let YulExprKind::Call { name, .. } = &expr.kind
-                        && matches!(
-                            name.atom().text(self.ctx.db),
-                            "revert" | "return" | "stop" | "invalid" | "selfdestruct"
-                        )
-                    {
+                    if self.ctx.yul_call_halts(expr) {
                         flow.next = None;
                     }
                 }

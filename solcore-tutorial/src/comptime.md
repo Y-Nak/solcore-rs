@@ -12,6 +12,7 @@
 
 The parameter `comptime value: uint256` requires a value known while compiling.
 The result type `comptime<uint256>` also describes a compile-time value.
+A local declared with a `comptime<T>` type needs an initializer at its declaration, even if it is never read.
 Here `uint256(21)` is known, so the compiler evaluates `21 + 21`.
 The `return result` in `answer()` uses the resulting `42` as an ordinary `uint256` return value.
 

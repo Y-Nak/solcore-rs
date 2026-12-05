@@ -1,0 +1,93 @@
+---
+source: crates/test-utils/src/lib.rs
+expression: rendered
+input_file: crates/uitest/tests/fixtures/typeck/yul_control/main.sol
+---
+error[SC0251]: Yul `break` is not allowed outside a for-loop body
+ --> /main/main.sol:5:9
+  |
+4 |     assembly {
+5 |         break
+  |         ^^^^^ no valid target here
+6 |         if 1 {
+  |
+---
+
+error[SC0251]: Yul `continue` is not allowed outside a for-loop body
+ --> /main/main.sol:7:13
+  |
+6 |         if 1 {
+7 |             continue
+  |             ^^^^^^^^ no valid target here
+8 |         }
+  |
+---
+
+error[SC0251]: Yul `break` is not allowed in a for-loop initializer
+  --> /main/main.sol:16:17
+   |
+15 |             if 1 {
+16 |                 break
+   |                 ^^^^^ no valid target here
+17 |             }
+   |
+---
+
+error[SC0251]: Yul `continue` is not allowed in a for-loop post block
+  --> /main/main.sol:19:13
+   |
+18 |         } 0 {
+19 |             continue
+   |             ^^^^^^^^ no valid target here
+20 |         } {}
+   |
+---
+
+error[SC0251]: Yul `continue` is not allowed in a for-loop initializer
+  --> /main/main.sol:22:13
+   |
+21 |         for {
+22 |             continue
+   |             ^^^^^^^^ no valid target here
+23 |         } 0 {
+   |
+---
+
+error[SC0251]: Yul `break` is not allowed in a for-loop post block
+  --> /main/main.sol:25:17
+   |
+24 |             if 1 {
+25 |                 break
+   |                 ^^^^^ no valid target here
+26 |             }
+   |
+---
+
+error[SC0251]: Yul `continue` is not allowed outside a for-loop body
+  --> /main/main.sol:30:17
+   |
+29 |             function f() {
+30 |                 continue
+   |                 ^^^^^^^^ no valid target here
+31 |             }
+   |
+---
+
+error[SC0251]: Yul `break` is not allowed in a for-loop initializer
+  --> /main/main.sol:33:17
+   |
+32 |             for {
+33 |                 break
+   |                 ^^^^^ no valid target here
+34 |             } 1 {
+   |
+---
+
+error[SC0251]: Yul `continue` is not allowed in a for-loop post block
+  --> /main/main.sol:35:17
+   |
+34 |             } 1 {
+35 |                 continue
+   |                 ^^^^^^^^ no valid target here
+36 |             } {}
+   |

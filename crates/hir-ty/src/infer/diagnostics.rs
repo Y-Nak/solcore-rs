@@ -256,6 +256,13 @@ pub enum TypeckDiagnostic {
         /// Source spelling of the local.
         name: String,
     },
+    /// `SC0409`: a compile-time local was declared without its value.
+    MissingComptimeInitializer {
+        /// The declaration that needs an initializer.
+        span: LabelSpan,
+        /// Source spelling of the local.
+        name: String,
+    },
     /// `SC0222`: a `return` appears before the final statement in a body.
     NonFinalReturn {
         /// Source span for the non-final return statement.
@@ -267,6 +274,20 @@ pub enum TypeckDiagnostic {
         span: LabelSpan,
         /// Referenced Yul name.
         name: String,
+    },
+    /// `SC0432`: two Yul functions have the same name in one block.
+    DuplicateYulFunction { span: LabelSpan, name: String },
+    /// `SC0445`: a halting call has no value to bind.
+    YulHaltAsInitializer { span: LabelSpan, assignment: bool },
+    /// `SC0446`: an expression statement leaves values on the Yul stack.
+    YulStatementReturnsValues { span: LabelSpan, actual: usize },
+    /// `SC0449` or `SC0447`: an operand requires exactly one Yul value.
+    YulOperandArity { span: LabelSpan, actual: usize },
+    /// `SC0251`: an inline Yul control statement has no legal target here.
+    MisplacedYulControl {
+        span: LabelSpan,
+        keyword: &'static str,
+        reason: &'static str,
     },
     /// `SC0245`: an inline Yul function shadows a builtin operation.
     ReservedYulFunction {
@@ -874,6 +895,11 @@ impl TypeckDiagnostic {
             .with_code(DiagnosticCode::TYPECK_SOLVER_FUEL_EXHAUSTED)
             .with_primary_label_span(span.clone(), Some("constraint originates here"))
             .with_help("simplify the impl chain or add a more direct impl"),
+            TypeckDiagnostic::MissingComptimeInitializer { span, name } => {
+                Diagnostic::error(format!("comptime evaluation failed: comptime let '{name}' has no initializer"))
+                    .with_code(DiagnosticCode::SPECIALIZE_COMPTIME_EVALUATION_FAILED)
+                    .with_primary_label_span(span.clone(), Some("initializer required here"))
+            }
             TypeckDiagnostic::UnassignedLocal { span, declaration, name } => {
                 Diagnostic::error(format!("local `{name}` may be read before it is assigned"))
                     .with_code(DiagnosticCode::TYPECK_UNASSIGNED_LOCAL)
@@ -890,6 +916,37 @@ impl TypeckDiagnostic {
                 Diagnostic::error(format!("unknown Yul identifier or function: {name}"))
                     .with_code(DiagnosticCode::TYPECK_UNKNOWN_YUL_NAME)
                     .with_primary_label_span(span.clone(), Some("unknown Yul name"))
+            }
+            TypeckDiagnostic::DuplicateYulFunction { span, name } => {
+                Diagnostic::error(format!("duplicate inline Yul function `{name}` in the same block"))
+                    .with_code(DiagnosticCode::HULL_DUPLICATE_FUNCTION)
+                    .with_primary_label_span(span.clone(), Some("duplicate function"))
+            }
+            TypeckDiagnostic::YulHaltAsInitializer { span, assignment } => {
+                let context = if *assignment { "assignment" } else { "let binding" };
+                Diagnostic::error(format!("inline assembly {context} returns 0 values, expected 1"))
+                    .with_code(DiagnosticCode::HULL_ASSEMBLY_RETURN_COUNT_MISMATCH)
+                    .with_primary_label_span(span.clone(), Some("this call produces no value"))
+            }
+            TypeckDiagnostic::YulStatementReturnsValues { span, actual } => {
+                Diagnostic::error(format!("inline assembly expression statement must produce 0 values, found {actual}"))
+                    .with_code(DiagnosticCode::HULL_ASSEMBLY_EXPRESSION_NOT_UNIT)
+                    .with_primary_label_span(span.clone(), Some("unused Yul result"))
+            }
+            TypeckDiagnostic::YulOperandArity { span, actual } => {
+                let diagnostic = if *actual == 0 {
+                    Diagnostic::error("inline assembly argument does not produce a value")
+                        .with_code(DiagnosticCode::HULL_ASSEMBLY_VOID_ARGUMENT)
+                } else {
+                    Diagnostic::error(format!("inline assembly argument must produce one value, found {actual}"))
+                        .with_code(DiagnosticCode::HULL_ASSEMBLY_EXPECTED_WORD_ARGUMENT)
+                };
+                diagnostic.with_primary_label_span(span.clone(), Some("one value required here"))
+            }
+            TypeckDiagnostic::MisplacedYulControl { span, keyword, reason } => {
+                Diagnostic::error(format!("Yul `{keyword}` is not allowed {reason}"))
+                    .with_code(DiagnosticCode::TYPECK_MISPLACED_YUL_CONTROL)
+                    .with_primary_label_span(span.clone(), Some("no valid target here"))
             }
             TypeckDiagnostic::ReservedYulFunction { span, name } => {
                 Diagnostic::error(format!("cannot redefine Yul builtin function `{name}`"))

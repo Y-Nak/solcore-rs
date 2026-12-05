@@ -34,7 +34,8 @@ It exists only during the call and can be reassigned.
 
 A local declared without an initializer must be assigned on every path to a read, including a read that captures it in a lambda.
 An assignment in an assembly block counts, and a compound assignment reads the old value first.
-A data type with exactly one fieldless constructor, such as `Proxy<T>`, already has its only value at declaration.
+A local of type `()` or of a data type with exactly one fieldless constructor, such as `Proxy<T>`, counts as assigned at declaration, including through a type alias.
+In assembly, match the number of bindings to the result count, use one value per operand or condition and zero for a standalone statement, and place `break` or `continue` in the loop body.
 
 `double` is a top-level helper.
 Its parameter and return types are part of its declaration, and the contract calls it by name.

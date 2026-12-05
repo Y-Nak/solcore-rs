@@ -226,11 +226,14 @@ impl<'db> InferCtx<'db> {
                 post,
                 body: for_body,
             } => {
+                let outer_loop = self.source_loop_body.take();
                 self.infer_stmt_sequence(body, init);
                 let bool_ty = self.bool();
                 self.infer_expr_expected(body, *cond, Some(bool_ty));
                 self.infer_stmt_sequence(body, post);
+                self.source_loop_body = Some(body);
                 self.infer_stmt_sequence(body, for_body);
+                self.source_loop_body = outer_loop;
                 self.unit()
             }
             StmtKind::If {
@@ -257,7 +260,7 @@ impl<'db> InferCtx<'db> {
                 self.pop_sail_scope();
                 ty
             }
-            StmtKind::Assembly { body: yul_body } => self.infer_yul_block(yul_body),
+            StmtKind::Assembly { body: yul_body } => self.infer_yul_block(body, yul_body),
             StmtKind::Break | StmtKind::Continue => self.unit(),
             StmtKind::Error => InferTy::Error,
         }
