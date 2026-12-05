@@ -21,9 +21,9 @@ deployment. Initializers run in field declaration order before the constructor b
 including when the compiler supplies the constructor. Names resolve in contract
 scope, and mapping fields cannot have initializers.
 
-A contract that supplies a non-public, zero-argument `main` can also declare
-a constructor and private helpers. A public method or a fallback alongside
-that runtime entry is a compile error.
+A zero-argument `main` supplies the contract runtime, including when declared
+`public`. The contract can also declare a constructor and private helpers.
+Another public method or a fallback alongside that runtime entry is a compile error.
 
 ## Explore one instance
 

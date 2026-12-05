@@ -411,6 +411,41 @@ fn yul_for_body_values_do_not_leak_into_the_post_block(fixture: Fixture<&str>) {
     );
 }
 
+#[dir_test(dir: "$CARGO_MANIFEST_DIR/tests/fixtures/contract_semantics/generated_dispatch_name_bindings", glob: "main.sol")]
+fn generated_dispatch_name_bindings(fixture: Fixture<&str>) {
+    let (mut db, key) = db_with_main(fixture.content());
+    insert_real_std_modules(&mut db);
+    let file = db.module_files[&key];
+    let module = parse_file_to_hir(&db, file).module(&db);
+    let diagnostics = solcore_hir_ty::module_contract_diagnostics(&db, module);
+    let names: BTreeSet<_> = diagnostics
+        .iter()
+        .filter(|d| d.code.as_deref() == Some(DiagnosticCode::TYPECK_CONTRACT_GENERATED_NAME))
+        .map(|d| {
+            assert_eq!(d.labels.len(), 2, "{}", d.message);
+            d.message.split('`').nth(1).unwrap()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        BTreeSet::from([
+            "word",
+            "string",
+            "ABITuple",
+            "TupleValue",
+            "Method",
+            "Contract",
+            "Fallback",
+            "RunContract",
+            "RunContract.exec",
+            "SigString",
+            "Payable",
+            "NonPayable",
+            "fallback_default_implementation",
+        ])
+    );
+}
+
 #[dir_test(dir: "$CARGO_MANIFEST_DIR/tests/fixtures/contract_semantics/generated_dispatch_is_synthesized_before_import_resolution", glob: "main.sol")]
 fn generated_dispatch_is_synthesized_before_import_resolution(fixture: Fixture<&str>) {
     let db = TestDb::default();

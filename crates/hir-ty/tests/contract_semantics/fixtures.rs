@@ -240,7 +240,11 @@ fn explicit_unit_product_members_are_rejected_at_public_boundaries_array_tuple()
     let module = parse_file_to_hir(&db, db.module_files[&key]).module(&db);
     let contract = contract_named(&db, module, "C");
     let surface = contract_dispatch_surface(&db, module, contract);
-    assert_diagnostics_contain(&surface.diagnostics, "SC0231", "explicit unit");
+    assert_diagnostics_contain(
+        &surface.diagnostics,
+        "SC0231",
+        "calldata<array<(TupleValue<()>, uint256)>>",
+    );
     assert!(contract_abi_json(&db, module, contract).is_err());
 }
 
@@ -272,7 +276,11 @@ fn explicit_unit_product_members_are_rejected_at_public_boundaries_nested_array_
     let module = parse_file_to_hir(&db, db.module_files[&key]).module(&db);
     let contract = contract_named(&db, module, "C");
     let surface = contract_dispatch_surface(&db, module, contract);
-    assert_diagnostics_contain(&surface.diagnostics, "SC0231", "explicit unit");
+    assert_diagnostics_contain(
+        &surface.diagnostics,
+        "SC0231",
+        "calldata<array<(uint256, (TupleValue<()>, uint256))>>",
+    );
     assert!(contract_abi_json(&db, module, contract).is_err());
 }
 

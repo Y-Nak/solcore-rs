@@ -22,5 +22,14 @@ contract WithHelper {
 
 contract PublicMain {
     function main() public {}
-    function f() public {}
+    function f() {}
+}
+
+contract PublicAlone {
+    function main() public {}
+}
+
+contract PublicWithConstructor {
+    constructor() {}
+    function main() public {}
 }

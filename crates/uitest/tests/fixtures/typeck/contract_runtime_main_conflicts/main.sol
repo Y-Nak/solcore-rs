@@ -15,3 +15,19 @@ contract Both {
     function main() {}
     fallback() payable {}
 }
+
+contract PublicMethod {
+    function main() public {}
+    function f() public {}
+}
+
+contract PublicFallback {
+    fallback() {}
+    function main() public {}
+}
+
+contract PublicBoth {
+    function f() public {}
+    function main() public {}
+    fallback() payable {}
+}

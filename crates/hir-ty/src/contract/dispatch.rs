@@ -187,6 +187,9 @@ pub fn module_contract_diagnostics<'db>(db: &'db dyn Db, module: Module<'db>) ->
                 diagnostics
             };
             diagnostics.extend(contract_runtime_main_diagnostics(db, contract));
+            diagnostics.extend(crate::prepare::generated_names::diagnostics(
+                db, module, contract,
+            ));
             diagnostics.extend(
                 super::field_initializers::field_initializer_plan(db, module, contract)
                     .diagnostics
@@ -207,6 +210,7 @@ pub fn module_contract_diagnostics<'db>(db: &'db dyn Db, module: Module<'db>) ->
                         | "SC0236"
                         | DiagnosticCode::TYPECK_MAPPING_FIELD_INITIALIZER
                         | DiagnosticCode::TYPECK_CONTRACT_RUNTIME_MAIN_CONFLICT
+                        | DiagnosticCode::TYPECK_CONTRACT_GENERATED_NAME
                 )
             )
         })
@@ -664,18 +668,15 @@ fn contract_dispatch_surface_with_resolutions<'db>(
     let mut constructor_abi_diagnostics = Vec::new();
     let mut fallback: Option<DispatchFallback<'db>> = None;
 
-    // Public main also selects the source runtime today. The coexistence
-    // diagnostic is defined only for the non-public, zero-argument entry.
-    let private_main = contract.items(db).iter().find_map(|item| {
+    let runtime_main = contract.items(db).iter().find_map(|item| {
         let ContractItem::FunctionDef(function) = *item else {
             return None;
         };
         let sig = function.sig(db);
         (function.kind(db) == FuncKind::Function
             && sig.name.atom().text(db) == "main"
-            && sig.public.is_none()
             && sig.params.atom().is_empty())
-        .then(|| sig.name.span(db))
+        .then_some(function)
     });
     for (source_index, item) in contract.items(db).iter().enumerate() {
         let ContractItem::FunctionDef(function) = *item else {
@@ -687,11 +688,13 @@ fn contract_dispatch_surface_with_resolutions<'db>(
                 if sig.public.is_none() || ident_text(db, &sig.name) == "fallback" {
                     continue;
                 }
-                if let Some(main) = private_main {
+                if let Some(main) = runtime_main
+                    && function != main
+                {
                     diagnostics.push(runtime_main_conflict(
                         db,
                         sig.name.span(db),
-                        main,
+                        main.sig(db).name.span(db),
                         "public method",
                     ));
                 }
@@ -781,11 +784,11 @@ fn contract_dispatch_surface_with_resolutions<'db>(
                 });
             }
             FuncKind::Fallback => {
-                if let Some(main) = private_main {
+                if let Some(main) = runtime_main {
                     diagnostics.push(runtime_main_conflict(
                         db,
                         function.sig(db).name.span(db),
-                        main,
+                        main.sig(db).name.span(db),
                         "fallback",
                     ));
                 }

@@ -548,10 +548,20 @@ fn canonical_array_element<'db>(
     user: &UserTyCtor<'db>,
     args: &[Ty<'db>],
 ) -> Result<Option<Ty<'db>>, String> {
-    match canonical_memory_array_element(db, user, args)? {
-        Some(element) => Ok(Some(element)),
-        None => canonical_calldata_array_element(db, user, args),
+    if let Some(element) = canonical_memory_array_element(db, user, args)? {
+        return Ok(Some(element));
     }
+    let element = canonical_calldata_array_element(db, user, args)?;
+    if let Some(element) = element
+        && let Some(fields) = super::unit_values::product_fields(db, element)
+        && validate_product_members(db, fields, AbiValueContext::ProductMember).is_err()
+    {
+        return Err(format!(
+            "write calldata<array<{}>> to mark the bare unit in this calldata array element",
+            marked_array_element(db, element)
+        ));
+    }
+    Ok(element)
 }
 
 /// Returns the element of the one externally supported calldata location:
@@ -594,6 +604,21 @@ fn canonical_calldata_array_element<'db>(
         ));
     };
     Ok(Some(*element))
+}
+
+/// Show the accepted source spelling without changing the lazy element layout.
+fn marked_array_element(db: &dyn Db, ty: Ty<'_>) -> String {
+    if is_unit_ty(db, ty) {
+        return "TupleValue<()>".to_owned();
+    }
+    if let Some(fields) = super::unit_values::product_fields(db, ty) {
+        let fields = fields
+            .iter()
+            .map(|field| marked_array_element(db, *field))
+            .collect::<Vec<_>>();
+        return format!("({})", fields.join(", "));
+    }
+    crate::display::display_ty_source(db, ty, &[])
 }
 
 /// Memory arrays use the canonical `DynArray` representation. Their element

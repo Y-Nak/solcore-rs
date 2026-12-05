@@ -15,6 +15,8 @@
 //! and semantic field/call hooks can migrate here once their required
 //! resolution inputs are one-way dependencies.
 
+pub(crate) mod generated_names;
+
 use std::collections::BTreeSet;
 
 use hir::{
