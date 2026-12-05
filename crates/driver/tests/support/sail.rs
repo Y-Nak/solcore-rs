@@ -6,7 +6,7 @@ use std::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-pub fn checsail_documents(docs: &BTreeMap<String, Value>) {
+pub fn check_sail_documents(docs: &BTreeMap<String, Value>) {
     for (library, doc) in docs {
         assert_eq!(doc["format"], "solcore.sail/1", "{library}");
         check_hash(library, doc);
@@ -82,10 +82,22 @@ pub fn checsail_documents(docs: &BTreeMap<String, Value>) {
             for field in contract.get("fields").into_iter().flat_map(items) {
                 lookup(&defs.functions, string(&field["ref"]), "field place", name);
             }
-            for key in ["constructor", "deploy", "runtime", "fallback"] {
+            for key in ["constructor", "deploy", "runtime"] {
                 if let Some(function) = contract.get(key) {
                     lookup(&defs.functions, string(function), key, name);
                 }
+            }
+            if let Some(fallback) = contract.get("fallback") {
+                lookup(
+                    &defs.functions,
+                    string(&fallback["function"]),
+                    "fallback function",
+                    name,
+                );
+                assert!(
+                    fallback["payable"].is_boolean(),
+                    "{name}: fallback payability"
+                );
             }
             for method in items(&contract["methods"]) {
                 lookup(

@@ -44,6 +44,45 @@ fn minierc20_matches_golden_documents() {
 }
 
 #[test]
+fn returning_fixture_names_its_payable_fallback() {
+    let input =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sail/returning/main.sol");
+    let docs = emit_sail_documents(&input);
+    let text = &docs["main.sail.json"];
+    let main: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        main["contracts"][0]["fallback"],
+        serde_json::json!({"function": "main:main.Returning.fallback", "payable": true}),
+    );
+    assert_eq!(text, include_str!("fixtures/sail/returning/main.sail.json"));
+}
+
+#[test]
+fn nonpayable_and_default_fallbacks_are_distinct() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("main.sol");
+    fs::write(
+        &input,
+        "pragma solcore;
+import * from std;
+import * from std.dispatch;
+contract Declared { fallback() {} }
+contract Defaulted {}
+",
+    )
+    .unwrap();
+    let docs = emit_sail_documents(&input);
+    let main: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
+    let contracts = main["contracts"].as_array().unwrap();
+    let contract = |name| contracts.iter().find(|c| c["name"] == name).unwrap();
+    assert_eq!(
+        contract("main:main.Declared")["fallback"],
+        serde_json::json!({"function": "main:main.Declared.fallback", "payable": false}),
+    );
+    assert!(contract("main:main.Defaulted").get("fallback").is_none());
+}
+
+#[test]
 fn derived_generic_is_an_ordinary_impl_in_the_adts_library() {
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("main.sol");
@@ -63,7 +102,7 @@ function concrete(x: Rep<word>) returns (Choice<word>) { return Generic.to(x); }
         "/tests/fixtures/sail/generic"
     );
     let docs = emit_sail_with_args(&entry, &["--lib", library]);
-    checsail_documents(&docs, None);
+    check_sail_documents(&docs, None);
     let shapes: Value = serde_json::from_str(&docs["shapes.sail.json"]).unwrap();
     let impls = shapes["impls"].as_array().unwrap();
     // The other ADTs have zero constructors or an explicit opt-out.
@@ -175,7 +214,7 @@ impl<t> Both<t, t> where t: Parent {}
     )
     .unwrap();
     let docs = emit_sail_documents(&entry);
-    checsail_documents(&docs, None);
+    check_sail_documents(&docs, None);
     let main: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
     let functions = main["functions"].as_array().unwrap();
     let function = |name| functions.iter().find(|f| f["name"] == name).unwrap();
@@ -299,7 +338,7 @@ fn sail_documents_are_well_formed(fixture: Fixture<&str>) {
     let unresolved = Path::new(fixture.path())
         .ends_with("superclass-default-across-modules/main.sol")
         .then_some("main:lib.impl#B<Box($0)>");
-    checsail_documents(&docs, unresolved);
+    check_sail_documents(&docs, unresolved);
 }
 
 #[test]
@@ -320,10 +359,10 @@ contract Example {
     .unwrap();
     let docs = emit_sail_documents(&entry);
     assert!(docs["main.sail.json"].contains(r#""k":"fn","name":"std:std.lidx""#));
-    checsail_documents(&docs, None);
+    check_sail_documents(&docs, None);
 }
 
-fn checsail_documents(docs: &BTreeMap<String, String>, unresolved: Option<&str>) {
+fn check_sail_documents(docs: &BTreeMap<String, String>, unresolved: Option<&str>) {
     let docs: BTreeMap<_, _> = docs
         .iter()
         .map(|(file, text)| {
@@ -345,7 +384,7 @@ fn checsail_documents(docs: &BTreeMap<String, String>, unresolved: Option<&str>)
         unresolved.into_iter().collect::<Vec<_>>(),
         "refused impls"
     );
-    sail::checsail_documents(&docs);
+    sail::check_sail_documents(&docs);
 }
 
 fn check_golden_documents(fixture: &str) {

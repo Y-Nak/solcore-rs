@@ -1082,6 +1082,15 @@ impl<'db> Writer<'db> {
             .collect::<Vec<_>>();
         made.sort_by_key(|(member, _)| *member);
         members.extend(made);
+        if let DispatchFallback::Explicit { def, payable, .. } = surface.fallback {
+            members.push((
+                "fallback",
+                o(vec![
+                    ("function", s(self.def_name(def))),
+                    ("payable", SailJson::Bool(payable)),
+                ]),
+            ));
+        }
         members.push((
             "methods",
             a(surface

@@ -1,7 +1,9 @@
 # SAIL document golden files
 
 `ownable.sail.json` and `128minierc20.sail.json` are the respective `main.sail.json`
-outputs. Every entry shares the same complete `std.sail.json`.
+outputs. `returning/main.sol` is the payable fallback fixture from solcore-lean's
+dispatch certificate test. Its `main.sail.json` is beside it. Every entry shares
+the same complete `std.sail.json`.
 The CLI tests compare the files byte for byte.
 
 Run these commands from the repository root to regenerate the files.
@@ -17,4 +19,8 @@ cp target/sail-golden/ownable/std.sail.json crates/driver/tests/fixtures/sail/st
 for fixture in ownable 128minierc20; do
     cp "target/sail-golden/$fixture/main.sail.json" "crates/driver/tests/fixtures/sail/$fixture.sail.json"
 done
+returning=crates/driver/tests/fixtures/sail/returning
+cargo run --offline -p solcore-driver -- --std-root std --emit-sail \
+    -o target/sail-golden/returning "$returning/main.sol"
+cp target/sail-golden/returning/main.sail.json "$returning/main.sail.json"
 ```
