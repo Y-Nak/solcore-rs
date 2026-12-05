@@ -181,12 +181,14 @@ impl<'db> ComptimeChecker<'db> {
             .iter()
             .map(|param| param.is_comptime)
             .collect::<Vec<_>>();
+        let (initializers, statements) = body.split_field_initializers(self.db);
+        self.check_stmt_sequence(body, initializers);
         self.bind_params(
             body,
             function.sig(self.db).params.atom(),
             &param_requirements,
         );
-        self.check_stmt_sequence(body, body.top_level_stmts(self.db));
+        self.check_stmt_sequence(body, statements);
         ComptimeCheckResult {
             diagnostics: self.diagnostics,
             obligations: self.obligations,
@@ -965,7 +967,7 @@ impl<'db> TypeckDiagnosticCollector<'db> {
                     contract.def_id_value(self.db),
                     contract.ty_param_elems(self.db),
                 ));
-                self.contract_field_initializers(contract, &inherited);
+                self.contract_field_declarations(contract, &inherited);
                 for item in contract.items(self.db) {
                     match *item {
                         ContractItem::FunctionDef(function) => self.function(
@@ -1333,12 +1335,12 @@ impl<'db> TypeckDiagnosticCollector<'db> {
         find_function_info(self.db, module, def)
     }
 
-    fn contract_field_initializers(
+    fn contract_field_declarations(
         &mut self,
         contract: ContractDef<'db>,
         inherited_type_vars: &[hir_nameres::TypeVarBinding<'db>],
     ) {
-        for (index, field) in contract.fields(self.db).iter().enumerate() {
+        for field in contract.fields(self.db) {
             let field_lowerer = TypeLowering::from_item_resolutions(
                 self.db,
                 &self.item_resolutions,
@@ -1358,56 +1360,6 @@ impl<'db> TypeckDiagnosticCollector<'db> {
             );
 
             self.contract_field_storage_obligation(field, field_ty, inherited_type_vars);
-
-            if field.init().is_none() {
-                continue;
-            }
-
-            let body = self.field_initializer_body(contract, field, index as u32);
-            let context = hir_nameres::BodyResolutionContext {
-                module: self.hir_module,
-                enclosing_contract: Some(contract.def_id_value(self.db)),
-                params: Vec::new(),
-                type_vars: inherited_type_vars.to_vec(),
-            };
-            let body_map = hir_nameres::resolve_body_with_imports_and_policy(
-                self.db,
-                body,
-                &context,
-                &self.env,
-                hir_nameres::NameresDiagnosticPolicy::Emit,
-            );
-            if !body_map.diagnostics.is_empty() {
-                self.diagnostics.extend(
-                    body_map
-                        .diagnostics
-                        .iter()
-                        .cloned()
-                        .map(AnyDiagnostic::Nameres),
-                );
-                continue;
-            }
-            let pre_typeck_desugar = crate::pre_typeck_desugar_body_tree(self.db, body);
-            let ctx = BodyTyContext::new(
-                self.hir_module,
-                body_map,
-                inherited_type_vars.to_vec(),
-                Vec::new(),
-                Some(field_ty),
-            )
-            .with_entry_module(self.module)
-            .with_ret_display(Some(crate::display::display_type_ref_source(
-                self.db,
-                field.ty(),
-            )))
-            .with_trait_env(self.trait_env)
-            .with_partial_data(partial_data_entries(&self.env))
-            .with_pre_typeck_desugar(pre_typeck_desugar);
-            self.diagnostics.extend(
-                body_ty_diagnostics(self.db, body, ctx)
-                    .iter()
-                    .map(|diagnostic| AnyDiagnostic::Typeck(diagnostic.lower())),
-            );
         }
     }
 
@@ -1504,39 +1456,6 @@ impl<'db> TypeckDiagnosticCollector<'db> {
         };
         self.diagnostics
             .push(AnyDiagnostic::Typeck(diagnostic.lower()));
-    }
-
-    fn field_initializer_body(
-        &self,
-        contract: ContractDef<'db>,
-        field: &FieldDef<'db>,
-        index: u32,
-    ) -> FuncBody<'db> {
-        let init = field.init().expect("field initializer");
-        let field_name = ident_text(self.db, field.name());
-        let body_def = DefId::new(
-            self.db,
-            contract.def_id_value(self.db).file(self.db),
-            Some(contract.def_id_value(self.db)),
-            DefKind::FuncBody,
-            Some(format!("{field_name}$field_init")),
-            Some(index.to_string()),
-            Disambiguator::ZERO,
-        );
-        let mut stmts = Arena::new();
-        let stmt = stmts.alloc(Stmt {
-            span: init.span,
-            kind: StmtKind::Return(Some(init.root)),
-        });
-        FuncBody::new(
-            self.db,
-            body_def,
-            init.span,
-            vec![stmt],
-            stmts,
-            init.exprs.clone(),
-            Arena::new(),
-        )
     }
 
     fn extend_lowering_diagnostics(&mut self, lowerer: &TypeLowering<'db>) {

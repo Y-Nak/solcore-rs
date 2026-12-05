@@ -44,6 +44,110 @@ fn minierc20_matches_golden_documents() {
 }
 
 #[test]
+fn constructor_field_initializers_are_field_writes_in_declaration_scope() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/e2e/contract-field-initializer-constructor/main.sol");
+    let docs = emit_sail_documents(&input);
+    let main: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
+    let constructor = &main["contracts"][0]["constructor"];
+    let init = main["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| &f["name"] == constructor)
+        .unwrap();
+    assert_eq!(
+        init["origin"],
+        serde_json::json!({"source": {"module": ["main"]}})
+    );
+    let body = init["body"].as_array().unwrap();
+    let writers = [
+        ("base", "std:std.impl#CanWrite<storage(uint256),uint256>"),
+        (
+            "previous",
+            "std:std.impl#CanWrite<storage(uint256),uint256>",
+        ),
+        (
+            "overwritten",
+            "std:std.impl#CanWrite<storage(uint256),uint256>",
+        ),
+        ("raw", "std:std.impl#CanWrite<storage(word),word>"),
+        ("narrow", "std:unsigned.impl#CanWrite<storage(uint8),uint8>"),
+        ("flag", "std:std.impl#CanWrite<storage(bool),bool>"),
+        ("owner", "std:std.impl#CanWrite<storage(address),address>"),
+        ("point", "CanWrite"),
+    ];
+    let (initializers, user_body) = body.split_at(writers.len());
+    let written = &user_body[0];
+    assert_eq!(written["form"]["fieldWrite"], "saved");
+    assert!(written.get("origin").is_none());
+    let assign = &written["means"][0]["e"]["callee"];
+    assert_eq!(assign["trait"], "std:std.Assign");
+    assert_eq!(assign["method"], "assign");
+    for (stmt, (name, writer)) in initializers.iter().zip(writers) {
+        let field = format!("main:main.C.{name}");
+        assert_eq!(stmt["form"]["fieldWrite"], name);
+        assert_eq!(
+            stmt["origin"]["generated"],
+            serde_json::json!({
+                "kind": "ContractFieldInitializer", "from": field,
+            })
+        );
+        let call = &stmt["means"][0]["e"];
+        let callee = &call["callee"];
+        assert_eq!(callee["trait"], assign["trait"]);
+        assert_eq!(callee["method"], assign["method"]);
+        let evidence = &callee["evidence"];
+        assert_eq!(evidence["impl"], "std:std.impl#Assign<$0,$1>");
+        let [sub] = evidence["sub"].as_array().unwrap().as_slice() else {
+            panic!("expected one writer for {field}");
+        };
+        if name == "point" {
+            assert_eq!(sub["derived"], writer);
+            assert_eq!(sub["pred"]["trait"], "std:std.CanWrite");
+            assert_eq!(sub["pred"]["main"]["args"][0]["adt"], "main:main.Point");
+        } else {
+            assert_eq!(sub["impl"], writer);
+        }
+        assert_eq!(call["args"][0]["callee"]["name"], format!("{field}.ref"));
+    }
+    for stmt in &initializers[..3] {
+        assert_eq!(&stmt["means"][0]["e"]["callee"], assign);
+    }
+    assert_eq!(
+        body[1]["means"][0]["e"]["args"][1]["form"]["fieldRead"],
+        "base"
+    );
+    assert_eq!(
+        body[2]["means"][0]["e"]["args"][1]["callee"]["name"],
+        "main:main.seed"
+    );
+    assert_eq!(user_body[1]["k"], "match");
+}
+
+#[test]
+fn imported_tuple_result_alias_has_a_complete_adapter_and_runtime() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/e2e/abi-tuple-imported-alias/main.sol");
+    let docs = emit_sail_documents(&input);
+    let main: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
+    let functions = main["functions"].as_array().unwrap();
+    let [.., adapter, runtime] = functions.as_slice() else {
+        panic!("missing dispatch functions");
+    };
+    assert_eq!(adapter["name"], "main:main.C.$solcore$dispatch$adapter$a");
+    assert_eq!(
+        adapter["origin"]["generated"],
+        serde_json::json!({"kind": "ContractDispatchAdapter", "from": "main:main.C"})
+    );
+    assert!(adapter["body"].is_array());
+    assert!(runtime["body"].is_array());
+    let contract = &main["contracts"][0];
+    assert_eq!(contract["methods"][0]["function"], "main:main.C.a");
+    assert_eq!(contract["runtime"], runtime["name"]);
+}
+
+#[test]
 fn returning_fixture_names_its_payable_fallback() {
     let input =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sail/returning/main.sol");
@@ -432,6 +536,18 @@ fn check_sail_documents(docs: &BTreeMap<String, String>, unresolved: Option<&str
             (library.to_owned(), doc)
         })
         .collect();
+    for doc in docs.values() {
+        for f in doc["functions"].as_array().unwrap() {
+            if f["origin"]["generated"]["kind"] == "ContractDispatchAdapter" {
+                assert!(
+                    f["body"].is_array(),
+                    "incomplete ABI adapter {}: {}",
+                    f["name"],
+                    f["refused"]
+                );
+            }
+        }
+    }
     let refused: Vec<_> = docs
         .values()
         .flat_map(|doc| doc["impls"].as_array().unwrap())

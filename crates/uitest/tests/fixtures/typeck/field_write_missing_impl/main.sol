@@ -13,7 +13,7 @@ impl CanWrite<storage<bool>, bool> {
 }
 
 contract C {
-    x: word;
+    x: word = 8;
 
     function setx() {
         x = 8;

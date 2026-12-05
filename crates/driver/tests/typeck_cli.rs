@@ -5,6 +5,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[path = "support/empty_tuple_abi.rs"]
+mod empty_tuple_abi;
+
 #[test]
 fn cli_prints_help_and_version() {
     let help = Command::new(env!("CARGO_BIN_EXE_solcore-driver"))
@@ -1195,6 +1198,26 @@ contract B {
     assert!(!yul.contains("object \"BDeploy\""), "{yul}");
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tuple_value_imports_follow_the_ordinary_type_namespace() {
+    let omit = driver_stderr(
+        "missing-tuple-value",
+        "pragma solcore; import * from std; import * from std.dispatch hiding {TupleValue}; contract C {function f(x:(uint256,uint256)) public {}}",
+    );
+    assert!(
+        omit.contains("SC0103") && omit.contains("TupleValue"),
+        "{omit}"
+    );
+    let collision = driver_stderr(
+        "tuple-value-homonym",
+        "pragma solcore; import * from std; import * from std.dispatch; enum TupleValue<t> { Other(t) }",
+    );
+    assert!(
+        collision.contains("SC0108") && collision.contains("TupleValue"),
+        "{collision}"
+    );
 }
 
 fn driver_stderr(label: &str, source: &str) -> String {

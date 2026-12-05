@@ -13,6 +13,8 @@ use crate::{
     support::{is_canonical_std_def_named, is_canonical_std_module_def_named},
 };
 
+use super::unit_values::{bare_unit_is_value, is_unit as is_unit_ty};
+
 type AbiAdtStack<'db> = Vec<Ty<'db>>;
 
 /// Consumer-visible evidence relevant to compiler-owned ADT ABI lowering.
@@ -138,6 +140,7 @@ pub(super) fn method_signature_string<'db>(
             *param,
             &mut Vec::new(),
             abi_evidence,
+            AbiValueContext::ByValue,
         )?);
     }
     out.push(')');
@@ -149,7 +152,11 @@ fn signature_type_string<'db>(
     ty: Ty<'db>,
     adt_stack: &mut AbiAdtStack<'db>,
     abi_evidence: &AbiAdtEvidence<'db>,
+    context: AbiValueContext,
 ) -> Result<String, String> {
+    if is_unit_ty(db, ty) && context.admits_unit(db, ty) {
+        return Ok("()".to_owned());
+    }
     match ty.kind(db) {
         TyKind::Named {
             ctor: TyCtor::Builtin(BuiltinTyCtor::Word),
@@ -167,15 +174,20 @@ fn signature_type_string<'db>(
             ctor: TyCtor::Builtin(BuiltinTyCtor::Unit),
             args,
         } if args.is_empty() => Err(unsupported_unit_product_member()),
-        TyKind::Tuple(elems) => tuple_signature_string(db, elems, adt_stack, abi_evidence),
+        TyKind::Tuple(elems) => tuple_signature_string(db, elems, adt_stack, abi_evidence, context),
         TyKind::Named {
             ctor: TyCtor::Builtin(BuiltinTyCtor::Pair),
             args,
-        } if args.len() == 2 => tuple_signature_string(db, args, adt_stack, abi_evidence),
+        } if args.len() == 2 => tuple_signature_string(db, args, adt_stack, abi_evidence, context),
         TyKind::Named {
             ctor: TyCtor::User(user),
             args,
         } => {
+            if args.len() == 1
+                && is_canonical_std_module_def_named(db, user.def, "dispatch", "TupleValue")
+            {
+                return tuple_value_signature(db, args[0], adt_stack, abi_evidence, context);
+            }
             if args.is_empty()
                 && let Some(name) = canonical_user_abi_name(db, user)
             {
@@ -198,16 +210,42 @@ fn signature_type_string<'db>(
     }
 }
 
+fn tuple_value_fields<'db>(db: &'db dyn Db, ty: Ty<'db>) -> Vec<Ty<'db>> {
+    if is_unit_ty(db, ty) {
+        return Vec::new();
+    }
+    super::unit_values::product_fields(db, ty).map_or_else(|| vec![ty], <[_]>::to_vec)
+}
+
+fn tuple_value_signature<'db>(
+    db: &'db dyn Db,
+    ty: Ty<'db>,
+    stack: &mut AbiAdtStack<'db>,
+    ev: &AbiAdtEvidence<'db>,
+    context: AbiValueContext,
+) -> Result<String, String> {
+    let fields = tuple_value_fields(db, ty);
+    tuple_signature_string(db, &fields, stack, ev, context)
+}
+
 fn tuple_signature_string<'db>(
     db: &'db dyn Db,
     elems: &[Ty<'db>],
     adt_stack: &mut AbiAdtStack<'db>,
     abi_evidence: &AbiAdtEvidence<'db>,
+    context: AbiValueContext,
 ) -> Result<String, String> {
-    validate_product_members(db, elems)?;
+    let context = context.member();
+    validate_product_members(db, elems, context)?;
     let mut parts = Vec::new();
     for elem in flatten_tuple(db, elems) {
-        parts.push(signature_type_string(db, elem, adt_stack, abi_evidence)?);
+        parts.push(signature_type_string(
+            db,
+            elem,
+            adt_stack,
+            abi_evidence,
+            context,
+        )?);
     }
     Ok(format!("({})", parts.join(",")))
 }
@@ -229,6 +267,7 @@ pub(super) fn abi_params<'db>(
                 *ty,
                 &mut Vec::new(),
                 abi_evidence,
+                AbiValueContext::ByValue,
             ) {
                 Ok(param) => param,
                 Err(err) => {
@@ -268,7 +307,7 @@ pub(super) fn abi_outputs<'db>(
         _ => None,
     };
     if let Some(product) = product
-        && let Err(err) = validate_product_members(db, product)
+        && let Err(err) = validate_product_members(db, product, AbiValueContext::ProductMember)
     {
         diagnostics.push(contract_diag_unsupported_abi_type(
             db,
@@ -282,8 +321,28 @@ pub(super) fn abi_outputs<'db>(
             components: Vec::new(),
         }];
     }
-    flatten_output_ty(db, ty)
-        .into_iter()
+    abi_output_items(
+        db,
+        &flatten_output_ty(db, ty),
+        diagnostics,
+        span,
+        abi_evidence,
+    )
+}
+
+pub(super) fn abi_output_items<'db>(
+    db: &'db dyn Db,
+    values: &[Ty<'db>],
+    diagnostics: &mut Vec<Diagnostic>,
+    span: hir::span::Span<'db>,
+    abi_evidence: &AbiAdtEvidence<'db>,
+) -> Vec<AbiParam> {
+    if let [one] = values
+        && is_unit_ty(db, *one)
+    {
+        return Vec::new();
+    }
+    values.iter().copied()
         .map(|ty| {
             if contains_canonical_calldata_array(db, ty) {
                 diagnostics.push(contract_diag_unsupported_abi_type(
@@ -307,6 +366,7 @@ pub(super) fn abi_outputs<'db>(
                 ty,
                 &mut Vec::new(),
                 abi_evidence,
+                AbiValueContext::ByValue,
             ) {
                 Ok(param) => param,
                 Err(err) => {
@@ -333,8 +393,9 @@ fn abi_param<'db>(
     ty: Ty<'db>,
     adt_stack: &mut AbiAdtStack<'db>,
     abi_evidence: &AbiAdtEvidence<'db>,
+    context: AbiValueContext,
 ) -> Result<AbiParam, String> {
-    let (ty, components) = abi_type_of(db, ty, adt_stack, abi_evidence)?;
+    let (ty, components) = abi_value_type_of(db, ty, adt_stack, abi_evidence, context)?;
     Ok(AbiParam {
         name,
         ty,
@@ -342,30 +403,28 @@ fn abi_param<'db>(
     })
 }
 
-fn abi_type_of<'db>(
-    db: &'db dyn Db,
-    ty: Ty<'db>,
-    adt_stack: &mut AbiAdtStack<'db>,
-    abi_evidence: &AbiAdtEvidence<'db>,
-) -> Result<(AbiType, Vec<AbiParam>), String> {
-    abi_value_type_of(
-        db,
-        ty,
-        adt_stack,
-        abi_evidence,
-        AbiValueContext::ProductMember,
-    )
-}
-
 #[derive(Clone, Copy)]
 enum AbiValueContext {
+    ByValue,
     ProductMember,
     ArrayElement,
 }
 
-// Unit is also the compiler's empty argument/return product. Only an array
-// element carries an unambiguous value context for its empty-tuple ABI type;
-// explicit unit product members are not represented by dispatch metadata.
+impl AbiValueContext {
+    fn member(self) -> Self {
+        match self {
+            Self::ByValue => Self::ByValue,
+            Self::ArrayElement | Self::ProductMember => Self::ProductMember,
+        }
+    }
+
+    fn admits_unit(self, db: &dyn Db, ty: Ty<'_>) -> bool {
+        matches!(self, Self::ArrayElement)
+            || (matches!(self, Self::ByValue) && bare_unit_is_value(db, ty))
+    }
+}
+
+// The external shape is independent of which dispatch declarations the source imports.
 fn abi_value_type_of<'db>(
     db: &'db dyn Db,
     ty: Ty<'db>,
@@ -374,7 +433,7 @@ fn abi_value_type_of<'db>(
     context: AbiValueContext,
 ) -> Result<(AbiType, Vec<AbiParam>), String> {
     if is_unit_ty(db, ty) {
-        return if matches!(context, AbiValueContext::ArrayElement) {
+        return if context.admits_unit(db, ty) {
             Ok((AbiType::Tuple, Vec::new()))
         } else {
             Err(unsupported_unit_product_member())
@@ -393,15 +452,26 @@ fn abi_value_type_of<'db>(
             ctor: TyCtor::Builtin(BuiltinTyCtor::String),
             args,
         } if args.is_empty() => Ok((AbiType::String, Vec::new())),
-        TyKind::Tuple(elems) => abi_tuple_type_of(db, elems, adt_stack, abi_evidence),
+        TyKind::Tuple(elems) => abi_tuple_type_of(db, elems, adt_stack, abi_evidence, context),
         TyKind::Named {
             ctor: TyCtor::Builtin(BuiltinTyCtor::Pair),
             args,
-        } if args.len() == 2 => abi_tuple_type_of(db, args, adt_stack, abi_evidence),
+        } if args.len() == 2 => abi_tuple_type_of(db, args, adt_stack, abi_evidence, context),
         TyKind::Named {
             ctor: TyCtor::User(user),
             args,
         } => {
+            if args.len() == 1
+                && is_canonical_std_module_def_named(db, user.def, "dispatch", "TupleValue")
+            {
+                return abi_tuple_type_of(
+                    db,
+                    &tuple_value_fields(db, args[0]),
+                    adt_stack,
+                    abi_evidence,
+                    context,
+                );
+            }
             if args.is_empty()
                 && let Some(name) = canonical_user_abi_name(db, user)
             {
@@ -433,32 +503,38 @@ fn abi_tuple_type_of<'db>(
     elems: &[Ty<'db>],
     adt_stack: &mut AbiAdtStack<'db>,
     abi_evidence: &AbiAdtEvidence<'db>,
+    context: AbiValueContext,
 ) -> Result<(AbiType, Vec<AbiParam>), String> {
-    validate_product_members(db, elems)?;
+    let context = context.member();
+    validate_product_members(db, elems, context)?;
     Ok((
         AbiType::Tuple,
         flatten_tuple(db, elems)
             .into_iter()
-            .map(|elem| abi_param(db, String::new(), elem, adt_stack, abi_evidence))
+            .map(|elem| abi_param(db, String::new(), elem, adt_stack, abi_evidence, context))
             .collect::<Result<Vec<_>, _>>()?,
     ))
 }
 
 fn unsupported_unit_product_member() -> String {
-    "() (explicit unit parameters and tuple members have no distinct dispatch ABI value; unit is supported as an array element or an empty return product)".to_owned()
+    "() (an explicit unit component in this layout requires TupleValue<()>; a unit array element has zero size)".to_owned()
 }
 
-fn validate_product_members(db: &dyn Db, elems: &[Ty<'_>]) -> Result<(), String> {
+fn validate_product_members(
+    db: &dyn Db,
+    elems: &[Ty<'_>],
+    context: AbiValueContext,
+) -> Result<(), String> {
     for elem in elems {
-        if is_unit_ty(db, *elem) {
+        if is_unit_ty(db, *elem) && !context.admits_unit(db, *elem) {
             return Err(unsupported_unit_product_member());
         }
         match elem.kind(db) {
-            TyKind::Tuple(nested) => validate_product_members(db, nested)?,
+            TyKind::Tuple(nested) => validate_product_members(db, nested, context)?,
             TyKind::Named {
                 ctor: TyCtor::Builtin(BuiltinTyCtor::Pair),
                 args,
-            } if args.len() == 2 => validate_product_members(db, args)?,
+            } if args.len() == 2 => validate_product_members(db, args, context)?,
             _ => {}
         }
     }
@@ -472,10 +548,20 @@ fn canonical_array_element<'db>(
     user: &UserTyCtor<'db>,
     args: &[Ty<'db>],
 ) -> Result<Option<Ty<'db>>, String> {
-    match canonical_memory_array_element(db, user, args)? {
-        Some(element) => Ok(Some(element)),
-        None => canonical_calldata_array_element(db, user, args),
+    if let Some(element) = canonical_memory_array_element(db, user, args)? {
+        return Ok(Some(element));
     }
+    let element = canonical_calldata_array_element(db, user, args)?;
+    if let Some(element) = element
+        && let Some(fields) = super::unit_values::product_fields(db, element)
+        && validate_product_members(db, fields, AbiValueContext::ProductMember).is_err()
+    {
+        return Err(format!(
+            "write calldata<array<{}>> to mark the bare unit in this calldata array element",
+            marked_array_element(db, element)
+        ));
+    }
+    Ok(element)
 }
 
 /// Returns the element of the one externally supported calldata location:
@@ -518,6 +604,21 @@ fn canonical_calldata_array_element<'db>(
         ));
     };
     Ok(Some(*element))
+}
+
+/// Show the accepted source spelling without changing the lazy element layout.
+fn marked_array_element(db: &dyn Db, ty: Ty<'_>) -> String {
+    if is_unit_ty(db, ty) {
+        return "TupleValue<()>".to_owned();
+    }
+    if let Some(fields) = super::unit_values::product_fields(db, ty) {
+        let fields = fields
+            .iter()
+            .map(|field| marked_array_element(db, *field))
+            .collect::<Vec<_>>();
+        return format!("({})", fields.join(", "));
+    }
+    crate::display::display_ty_source(db, ty, &[])
 }
 
 /// Memory arrays use the canonical `DynArray` representation. Their element
@@ -597,6 +698,17 @@ fn generic_sig_string<'db>(
             ctor: TyCtor::User(user),
             args,
         } => {
+            if args.len() == 1
+                && is_canonical_std_module_def_named(db, user.def, "dispatch", "TupleValue")
+            {
+                return tuple_value_signature(
+                    db,
+                    args[0],
+                    adt_stack,
+                    abi_evidence,
+                    AbiValueContext::ProductMember,
+                );
+            }
             if args.is_empty()
                 && let Some(name) = canonical_user_abi_name(db, user)
             {
@@ -633,14 +745,14 @@ fn abi_type_sig_string<'db>(
     let signature = generic_sig_string(db, ty, adt_stack, abi_evidence)?;
     match ty.kind(db) {
         TyKind::Tuple(elems) => {
-            validate_product_members(db, elems)?;
+            validate_product_members(db, elems, AbiValueContext::ProductMember)?;
             Ok(format!("({signature})"))
         }
         TyKind::Named {
             ctor: TyCtor::Builtin(BuiltinTyCtor::Pair),
             args,
         } if args.len() == 2 => {
-            validate_product_members(db, args)?;
+            validate_product_members(db, args, AbiValueContext::ProductMember)?;
             Ok(format!("({signature})"))
         }
         _ => Ok(signature),
@@ -1226,7 +1338,7 @@ fn flatten_tuple<'db>(db: &'db dyn Db, elems: &[Ty<'db>]) -> Vec<Ty<'db>> {
     let mut out = Vec::new();
     for elem in elems {
         match elem.kind(db) {
-            TyKind::Tuple(nested) => out.extend(flatten_tuple(db, nested)),
+            TyKind::Tuple(nested) if !nested.is_empty() => out.extend(flatten_tuple(db, nested)),
             TyKind::Named {
                 ctor: TyCtor::Builtin(BuiltinTyCtor::Pair),
                 args,
@@ -1235,19 +1347,6 @@ fn flatten_tuple<'db>(db: &'db dyn Db, elems: &[Ty<'db>]) -> Vec<Ty<'db>> {
         }
     }
     out
-}
-
-fn is_unit_ty<'db>(db: &'db dyn Db, ty: Ty<'db>) -> bool {
-    matches!(
-        ty.kind(db),
-        TyKind::Tuple(elems) if elems.is_empty()
-    ) || matches!(
-        ty.kind(db),
-        TyKind::Named {
-            ctor: TyCtor::Builtin(BuiltinTyCtor::Unit),
-            args,
-        } if args.is_empty()
-    )
 }
 
 fn is_canonical_std_location(db: &dyn Db, user: &UserTyCtor<'_>) -> bool {

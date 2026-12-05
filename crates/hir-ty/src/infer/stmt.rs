@@ -2,7 +2,14 @@ use super::*;
 
 impl<'db> InferCtx<'db> {
     pub(super) fn infer_body(&mut self, body: FuncBody<'db>) -> InferTy<'db> {
-        let top_level_stmts = body.top_level_stmts(self.db);
+        let (initializers, top_level_stmts) = body.split_field_initializers(self.db);
+        if !initializers.is_empty() {
+            // Inline assembly in an initializer's lambda has its own local
+            // bindings. Its lookup must not see constructor parameters.
+            let parameter_scopes = std::mem::take(&mut self.sail_scopes);
+            self.infer_stmt_sequence(body, initializers);
+            self.sail_scopes = parameter_scopes;
+        }
         let ty = self.infer_stmt_sequence(body, top_level_stmts);
         if let Some(expected) = self.return_stack.last().cloned() {
             if let Some(last_stmt) = top_level_stmts.last().copied() {

@@ -247,6 +247,7 @@ impl<'db, 'a> TypeResolver<'db, 'a> {
                     self.ty(*elem);
                 }
             }
+            TypeRefKind::Resolved { .. } => {}
             TypeRefKind::Error { .. } => {
                 self.map.types.push(TypeResolution {
                     ty,

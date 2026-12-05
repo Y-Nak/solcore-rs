@@ -114,6 +114,9 @@ impl DiagnosticCode {
     pub const TYPECK_INVALID_DERIVE: &'static str = "SC0230";
     pub const TYPECK_CONTRACT_SELECTOR_COLLISION: &'static str = "SC0235";
     pub const TYPECK_CONTRACT_RUNTIME_MAIN_ARITY: &'static str = "SC0236";
+    pub const TYPECK_MAPPING_FIELD_INITIALIZER: &'static str = "SC0237";
+    pub const TYPECK_CONTRACT_RUNTIME_MAIN_CONFLICT: &'static str = "SC0238";
+    pub const TYPECK_CONTRACT_GENERATED_NAME: &'static str = "SC0239";
     pub const TYPECK_RUNTIME_TO_COMPTIME_PARAM: &'static str = "SC0240";
     pub const TYPECK_COMPTIME_LET_RUNTIME: &'static str = "SC0241";
     pub const TYPECK_COMPTIME_RETURN_RUNTIME: &'static str = "SC0242";
@@ -373,6 +376,18 @@ impl DiagnosticCode {
         DiagnosticCodeEntry::new(
             "TYPECK_CONTRACT_RUNTIME_MAIN_ARITY",
             Self::TYPECK_CONTRACT_RUNTIME_MAIN_ARITY,
+        ),
+        DiagnosticCodeEntry::new(
+            "TYPECK_MAPPING_FIELD_INITIALIZER",
+            Self::TYPECK_MAPPING_FIELD_INITIALIZER,
+        ),
+        DiagnosticCodeEntry::new(
+            "TYPECK_CONTRACT_RUNTIME_MAIN_CONFLICT",
+            Self::TYPECK_CONTRACT_RUNTIME_MAIN_CONFLICT,
+        ),
+        DiagnosticCodeEntry::new(
+            "TYPECK_CONTRACT_GENERATED_NAME",
+            Self::TYPECK_CONTRACT_GENERATED_NAME,
         ),
         DiagnosticCodeEntry::new(
             "TYPECK_RUNTIME_TO_COMPTIME_PARAM",

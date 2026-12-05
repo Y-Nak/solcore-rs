@@ -411,6 +411,41 @@ fn yul_for_body_values_do_not_leak_into_the_post_block(fixture: Fixture<&str>) {
     );
 }
 
+#[dir_test(dir: "$CARGO_MANIFEST_DIR/tests/fixtures/contract_semantics/generated_dispatch_name_bindings", glob: "main.sol")]
+fn generated_dispatch_name_bindings(fixture: Fixture<&str>) {
+    let (mut db, key) = db_with_main(fixture.content());
+    insert_real_std_modules(&mut db);
+    let file = db.module_files[&key];
+    let module = parse_file_to_hir(&db, file).module(&db);
+    let diagnostics = solcore_hir_ty::module_contract_diagnostics(&db, module);
+    let names: BTreeSet<_> = diagnostics
+        .iter()
+        .filter(|d| d.code.as_deref() == Some(DiagnosticCode::TYPECK_CONTRACT_GENERATED_NAME))
+        .map(|d| {
+            assert_eq!(d.labels.len(), 2, "{}", d.message);
+            d.message.split('`').nth(1).unwrap()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        BTreeSet::from([
+            "word",
+            "string",
+            "ABITuple",
+            "TupleValue",
+            "Method",
+            "Contract",
+            "Fallback",
+            "RunContract",
+            "RunContract.exec",
+            "SigString",
+            "Payable",
+            "NonPayable",
+            "fallback_default_implementation",
+        ])
+    );
+}
+
 #[dir_test(dir: "$CARGO_MANIFEST_DIR/tests/fixtures/contract_semantics/generated_dispatch_is_synthesized_before_import_resolution", glob: "main.sol")]
 fn generated_dispatch_is_synthesized_before_import_resolution(fixture: Fixture<&str>) {
     let db = TestDb::default();
@@ -538,8 +573,12 @@ fn dispatch_surface_tracks_public_private_constructor_and_fallback(fixture: Fixt
     assert!(surface.methods[0].payable);
     assert_eq!(surface.methods[0].signature, "pay(uint256)");
     assert_eq!(surface.methods[0].selector.to_hex(), "0xc290d691");
-    assert_eq!(surface.methods[0].outputs[0].ty.to_string(), "uint256");
-    assert_eq!(surface.methods[0].outputs[1].ty.to_string(), "bool");
+    let [tuple] = surface.methods[0].outputs.as_slice() else {
+        panic!("expected one tuple output")
+    };
+    assert_eq!(tuple.ty.to_string(), "tuple");
+    assert_eq!(tuple.components[0].ty.to_string(), "uint256");
+    assert_eq!(tuple.components[1].ty.to_string(), "bool");
 }
 
 #[dir_test(dir: "$CARGO_MANIFEST_DIR/tests/fixtures/contract_semantics/abi_json_public_function_shape", glob: "main.sol")]

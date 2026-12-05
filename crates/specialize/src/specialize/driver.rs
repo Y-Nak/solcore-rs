@@ -30,7 +30,6 @@ pub(super) struct Driver<'db> {
     pub(super) derived_class_order: Vec<DerivedClassKey<'db>>,
     pub(super) derived_class_funs: FxHashMap<DerivedClassKey<'db>, MonoFunction<'db>>,
     pub(super) queue: VecDeque<PendingSpec<'db>>,
-    pub(super) dispatch_selector_overrides: Vec<(String, String)>,
     pub(super) diagnostics: Vec<SpecializeDiagnostic<'db>>,
     /// The impl selected for each ground class goal, keyed by class and main
     /// argument, so a second impl for the same goal is reported.
@@ -199,7 +198,6 @@ impl<'db> Driver<'db> {
             derived_class_order: Vec::new(),
             derived_class_funs: FxHashMap::default(),
             queue: VecDeque::new(),
-            dispatch_selector_overrides: Vec::new(),
             diagnostics: Vec::new(),
             selected_instances: FxHashMap::default(),
             reported_incoherent_goals: FxHashSet::default(),
@@ -255,15 +253,12 @@ impl<'db> Driver<'db> {
             }
         }
 
-        let mut module = MonoModule {
+        let module = MonoModule {
             module: self.module.def_id_value(self.db),
             frontend_desugar: frontend_desugar_plan(self.db, self.module),
             entry_points: root_names,
             items,
         };
-        // Install canonical ABI selectors before partial evaluation can
-        // propagate the candidate into comparisons or inline the helper.
-        patch_runtime_dispatch_selectors(self.db, &mut module, &self.dispatch_selector_overrides);
         let (module, mut eval_diagnostics) = evaluate_module(
             self.db,
             module,
@@ -520,20 +515,6 @@ impl<'db> Driver<'db> {
                 self.runtime_main_origin(function, def)
                     .map(|origin| (function, origin))
             });
-            if runtime_main
-                .as_ref()
-                .is_some_and(|(_, origin)| *origin == MonoRuntimeMainOrigin::StdDispatch)
-            {
-                for method in &surface.methods {
-                    self.dispatch_selector_overrides.push((
-                        contract_dispatch_name_type_name(
-                            &ident_text(self.db, &contract.name_elem(self.db)),
-                            &method.name,
-                        ),
-                        u32::from_be_bytes(method.selector.0).to_string(),
-                    ));
-                }
-            }
             let deployment_main = contract.items(self.db).iter().find_map(|item| {
                 let ContractItem::FunctionDef(function) = *item else {
                     return None;
@@ -1167,90 +1148,4 @@ impl<'db> Driver<'db> {
         self.ensure_closed(ty, context, Some(span))
             .then(|| MonoTy::new_unchecked(ty))
     }
-}
-
-fn patch_runtime_dispatch_selectors<'db>(
-    db: &'db dyn Db,
-    module: &mut MonoModule<'db>,
-    selectors: &[(String, String)],
-) {
-    for item in &mut module.items {
-        let MonoItem::Function(function) = item else {
-            continue;
-        };
-        if !function.source.is_some_and(|def| {
-            is_canonical_std_module_def_named(db, def, "dispatch", "selector_matches")
-        }) {
-            continue;
-        }
-        let Some((_, _, selector)) = selectors
-            .iter()
-            .filter_map(|(marker, selector)| {
-                function
-                    .name
-                    .find(marker)
-                    .map(|position| (position, marker.len(), selector))
-            })
-            .min_by(|left, right| left.0.cmp(&right.0).then_with(|| right.1.cmp(&left.1)))
-        else {
-            continue;
-        };
-        let _ = replace_selector_candidate(&mut function.body, selector);
-    }
-}
-
-fn replace_selector_candidate(stmts: &mut [MonoStmt<'_>], replacement: &str) -> bool {
-    for stmt in stmts {
-        let replaced = match &mut stmt.kind {
-            MonoStmtKind::Let { id, init, .. } if id.name == "candidate" => {
-                if let Some(expr) = init {
-                    expr.kind = MonoExprKind::Lit(hir::ast::function::LitKind::Number(
-                        replacement.to_owned(),
-                    ));
-                    true
-                } else {
-                    false
-                }
-            }
-            MonoStmtKind::Assign { lhs, rhs, .. } if matches!(&lhs.kind, MonoExprKind::Var(id) if id.name == "candidate") =>
-            {
-                rhs.kind =
-                    MonoExprKind::Lit(hir::ast::function::LitKind::Number(replacement.to_owned()));
-                true
-            }
-            MonoStmtKind::Match { arms, .. } => arms
-                .iter_mut()
-                .any(|arm| replace_selector_candidate(&mut arm.body, replacement)),
-            MonoStmtKind::For {
-                init, post, body, ..
-            } => {
-                replace_selector_candidate(init, replacement)
-                    || replace_selector_candidate(post, replacement)
-                    || replace_selector_candidate(body, replacement)
-            }
-            MonoStmtKind::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                replace_selector_candidate(then_body, replacement)
-                    || else_body
-                        .as_mut()
-                        .is_some_and(|body| replace_selector_candidate(body, replacement))
-            }
-            MonoStmtKind::Block(body) => replace_selector_candidate(body, replacement),
-            MonoStmtKind::Let { .. }
-            | MonoStmtKind::Return(_)
-            | MonoStmtKind::Expr(_)
-            | MonoStmtKind::Assign { .. }
-            | MonoStmtKind::Assembly(_)
-            | MonoStmtKind::Break
-            | MonoStmtKind::Continue
-            | MonoStmtKind::Error => false,
-        };
-        if replaced {
-            return true;
-        }
-    }
-    false
 }

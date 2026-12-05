@@ -18,9 +18,10 @@ use super::{
     dispatch_abi::{MethodParts, constructor_abi_roots, method_abi_roots},
     helpers::{
         find_contract_by_def, function_type_vars, ident_text, lower_normalized_function,
-        param_names, resolve_contract_item_types, type_var_bindings,
+        lower_result_items, param_names, resolve_contract_item_types, type_var_bindings,
     },
     std_abi::{AbiClass, StdAbiType},
+    unit_values::{is_unit, product_fields, unit_value_layout},
 };
 use crate::{
     ClassId, ClauseOrigin, Db, DerivedClauseKind, Pred, PredKind, TraitEnvId, Ty, TyCtor, TyKind,
@@ -30,6 +31,10 @@ use crate::{
         solver_answer_is_closed_over_goal,
     },
 };
+
+fn abi_value_layout<'db>(db: &'db dyn Db, ty: Ty<'db>) -> Ty<'db> {
+    unit_value_layout(db, ty).map_or(ty, |(wire, _)| wire)
+}
 
 const MAX_DERIVED_ABI_EVIDENCE: usize = 1_024;
 
@@ -132,7 +137,7 @@ pub fn contract_dispatch_surface_for_module<'db>(
     contract: ContractDef<'db>,
 ) -> DispatchSurface<'db> {
     let item_resolutions = resolve_contract_item_types(db, module);
-    contract_dispatch_surface_with_resolutions(db, module, &item_resolutions, contract)
+    contract_dispatch_surface_with_resolutions(db, module, item_resolutions, contract)
 }
 
 #[salsa::tracked(returns(clone))]
@@ -155,7 +160,7 @@ fn contract_dispatch_surface_by_def<'db>(
         };
     };
     let item_resolutions = resolve_contract_item_types(db, module);
-    contract_dispatch_surface_with_resolutions(db, module, &item_resolutions, contract)
+    contract_dispatch_surface_with_resolutions(db, module, item_resolutions, contract)
 }
 
 /// Returns diagnostics for every contract dispatch surface in a module.
@@ -182,12 +187,31 @@ pub fn module_contract_diagnostics<'db>(db: &'db dyn Db, module: Module<'db>) ->
                 diagnostics
             };
             diagnostics.extend(contract_runtime_main_diagnostics(db, contract));
+            diagnostics.extend(crate::prepare::generated_names::diagnostics(
+                db, module, contract,
+            ));
+            diagnostics.extend(
+                super::field_initializers::field_initializer_plan(db, module, contract)
+                    .diagnostics
+                    .iter()
+                    .cloned(),
+            );
             diagnostics
         })
         .filter(|diagnostic| {
             matches!(
                 diagnostic.code.as_deref(),
-                Some("SC0230" | "SC0231" | "SC0232" | "SC0233" | "SC0235" | "SC0236")
+                Some(
+                    "SC0230"
+                        | "SC0231"
+                        | "SC0232"
+                        | "SC0233"
+                        | "SC0235"
+                        | "SC0236"
+                        | DiagnosticCode::TYPECK_MAPPING_FIELD_INITIALIZER
+                        | DiagnosticCode::TYPECK_CONTRACT_RUNTIME_MAIN_CONFLICT
+                        | DiagnosticCode::TYPECK_CONTRACT_GENERATED_NAME
+                )
             )
         })
         .collect()
@@ -297,7 +321,7 @@ pub(crate) fn module_manual_generic_abi_diagnostics<'db>(
             let lowered = lower_normalized_function(
                 db,
                 module,
-                &item_resolutions,
+                item_resolutions,
                 contract.def_id_value(db),
                 function,
                 &type_vars,
@@ -306,7 +330,25 @@ pub(crate) fn module_manual_generic_abi_diagnostics<'db>(
             if function.kind(db) == FuncKind::Function {
                 exposed_tys.push(lowered.ret);
             }
-            let args = crate::lower::product_ty(db, lowered.params.iter().copied());
+            let marker = if function.kind(db) == FuncKind::Constructor {
+                StdAbiType::ABITuple
+            } else {
+                StdAbiType::TupleValue
+            };
+            let wrap = |native| {
+                let ty = if function.kind(db) == FuncKind::Function {
+                    abi_value_layout(db, native)
+                } else {
+                    native
+                };
+                if product_fields(db, native).is_some() {
+                    marker.ty(db, vec![ty]).unwrap_or(ty)
+                } else {
+                    ty
+                }
+            };
+            let wire_params = lowered.params.iter().copied().map(wrap).collect::<Vec<_>>();
+            let args = crate::lower::product_ty(db, wire_params.iter().copied());
             let roots = if function.kind(db) == FuncKind::Function {
                 let name = crate::contract_dispatch_name_type_name(
                     &contract_name,
@@ -337,6 +379,12 @@ pub(crate) fn module_manual_generic_abi_diagnostics<'db>(
                 } else {
                     StdAbiType::NonPayable
                 };
+                let items = lower_result_items(db, module, item_resolutions, sig.ret, &type_vars);
+                let result = if matches!(items.as_slice(), [one] if is_unit(db, *one)) {
+                    lowered.ret
+                } else {
+                    crate::lower::product_ty(db, items.into_iter().map(wrap))
+                };
                 method_abi_roots(
                     db,
                     &classes,
@@ -346,13 +394,18 @@ pub(crate) fn module_manual_generic_abi_diagnostics<'db>(
                             .ty(db, Vec::new())
                             .unwrap_or_else(|| Ty::unknown(db)),
                         args,
-                        returns: lowered.ret,
-                        implementation: Ty::function(db, lowered.params.clone(), lowered.ret),
+                        returns: result,
+                        implementation: Ty::function(db, wire_params, result),
                     },
                 )
             } else if !lowered.params.is_empty() {
                 // Empty constructors do not emit an abi_decode call.
-                constructor_abi_roots(db, &classes, args)
+                constructor_abi_roots(
+                    db,
+                    &classes,
+                    args,
+                    crate::lower::product_ty(db, lowered.params.iter().copied()),
+                )
             } else {
                 Vec::new()
             };
@@ -615,6 +668,16 @@ fn contract_dispatch_surface_with_resolutions<'db>(
     let mut constructor_abi_diagnostics = Vec::new();
     let mut fallback: Option<DispatchFallback<'db>> = None;
 
+    let runtime_main = contract.items(db).iter().find_map(|item| {
+        let ContractItem::FunctionDef(function) = *item else {
+            return None;
+        };
+        let sig = function.sig(db);
+        (function.kind(db) == FuncKind::Function
+            && sig.name.atom().text(db) == "main"
+            && sig.params.atom().is_empty())
+        .then_some(function)
+    });
     for (source_index, item) in contract.items(db).iter().enumerate() {
         let ContractItem::FunctionDef(function) = *item else {
             continue;
@@ -624,6 +687,16 @@ fn contract_dispatch_surface_with_resolutions<'db>(
                 let sig = function.sig(db);
                 if sig.public.is_none() || ident_text(db, &sig.name) == "fallback" {
                     continue;
+                }
+                if let Some(main) = runtime_main
+                    && function != main
+                {
+                    diagnostics.push(runtime_main_conflict(
+                        db,
+                        sig.name.span(db),
+                        main.sig(db).name.span(db),
+                        "public method",
+                    ));
                 }
                 let type_vars =
                     function_type_vars(db, &contract_type_vars, function.def_id_value(db), sig);
@@ -644,8 +717,14 @@ fn contract_dispatch_surface_with_resolutions<'db>(
                     sig.span,
                     &abi_evidence,
                 );
-                let outputs =
-                    abi_outputs(db, lowered.ret, &mut diagnostics, sig.span, &abi_evidence);
+                let results = lower_result_items(db, module, item_resolutions, sig.ret, &type_vars);
+                let outputs = super::abi::abi_output_items(
+                    db,
+                    &results,
+                    &mut diagnostics,
+                    sig.span,
+                    &abi_evidence,
+                );
                 let signature = method_signature_string(
                     db,
                     &ident_text(db, &sig.name),
@@ -705,6 +784,14 @@ fn contract_dispatch_surface_with_resolutions<'db>(
                 });
             }
             FuncKind::Fallback => {
+                if let Some(main) = runtime_main {
+                    diagnostics.push(runtime_main_conflict(
+                        db,
+                        function.sig(db).name.span(db),
+                        main.sig(db).name.span(db),
+                        "fallback",
+                    ));
+                }
                 if fallback.is_some() {
                     diagnostics.push(contract_diag_multiple_fallbacks(db, function.span(db)));
                     continue;
@@ -795,6 +882,24 @@ fn contract_dispatch_surface_with_resolutions<'db>(
         constructor_abi_diagnostics,
         diagnostics,
     }
+}
+
+fn runtime_main_conflict<'db>(
+    db: &'db dyn Db,
+    member: hir::span::Span<'db>,
+    main: hir::span::Span<'db>,
+    kind: &str,
+) -> Diagnostic {
+    Diagnostic::error(format!(
+        "a contract with its own runtime `main` cannot declare a {kind}"
+    ))
+    .with_code(DiagnosticCode::TYPECK_CONTRACT_RUNTIME_MAIN_CONFLICT)
+    .with_primary_label(
+        db,
+        member,
+        Some(format!("this {kind} has no generated dispatch")),
+    )
+    .with_secondary_label(db, main, Some("runtime entry declared here"))
 }
 
 fn abi_params_contain_unsupported(params: &[AbiParam]) -> bool {

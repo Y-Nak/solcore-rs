@@ -1,15 +1,8 @@
-use hir::{
-    Db as HirDb,
-    anchor::DefId,
-    ast::item::{ContractDef, Item, Module},
-};
 use hir_ty::Db;
-use parser::parse_file_to_hir;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
     assigned::AssignedNames,
-    ident_text,
     known::{collect_pat_binders, lvalue_root_name},
     yul_const::{asm_is_comptime_pure, asm_is_interpretable},
 };
@@ -646,25 +639,13 @@ pub(super) fn storage_field_names<'db>(
         let MonoItem::Contract(contract) = item else {
             continue;
         };
-        let parsed = parse_file_to_hir(db, contract.def.file(db)).module(db);
-        if let Some(contract_def) = find_contract(db, parsed, contract.def) {
-            for field in contract_def.fields(db) {
-                fields.insert(ident_text(db, field.name()));
-            }
-        }
+        fields.extend(
+            hir_ty::legacy_storage_field_names(db, contract.def)
+                .iter()
+                .cloned(),
+        );
     }
     fields
-}
-
-fn find_contract<'db>(
-    db: &'db dyn HirDb,
-    module: Module<'db>,
-    def: DefId<'db>,
-) -> Option<ContractDef<'db>> {
-    module.items(db).iter().find_map(|item| match item {
-        Item::ContractDef(contract) if contract.def_id_value(db) == def => Some(*contract),
-        _ => None,
-    })
 }
 
 #[cfg(test)]

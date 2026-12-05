@@ -56,7 +56,7 @@ impl<'db> Spanned<'db> for FuncSig<'db> {
 /// The body is a definition so spans inside it can be relative to the body base
 /// rather than to the whole file. `top_level_stmts` preserves execution order;
 /// the arenas may also contain nested nodes referenced from those statements.
-#[salsa::tracked(debug)]
+#[salsa::tracked(debug, constructor = with_field_initializers)]
 pub struct FuncBody<'db> {
     /// Structural identity of this body.
     #[tracked]
@@ -87,6 +87,36 @@ pub struct FuncBody<'db> {
     #[tracked]
     #[returns(ref)]
     pub pats: Arena<Pat<'db>>,
+
+    /// Number of leading statements generated from contract field initializers.
+    /// These assignments resolve in contract scope, before parameter binding.
+    #[tracked]
+    #[returns(copy)]
+    pub field_initializer_count: usize,
+}
+
+impl<'db> FuncBody<'db> {
+    /// Splits the constructor's contract-scope prefix from its parameter scope.
+    pub fn split_field_initializers(
+        self,
+        db: &'db dyn Db,
+    ) -> (&'db [Id<Stmt<'db>>], &'db [Id<Stmt<'db>>]) {
+        self.top_level_stmts(db)
+            .split_at(self.field_initializer_count(db))
+    }
+
+    /// Builds a body with no generated field-initializer prefix.
+    pub fn new(
+        db: &'db dyn Db,
+        def: DefId<'db>,
+        span: Span<'db>,
+        top_level_stmts: Vec<Id<Stmt<'db>>>,
+        stmts: Arena<Stmt<'db>>,
+        exprs: Arena<Expr<'db>>,
+        pats: Arena<Pat<'db>>,
+    ) -> Self {
+        Self::with_field_initializers(db, def, span, top_level_stmts, stmts, exprs, pats, 0)
+    }
 }
 
 /// Statement node stored in a function-body arena.

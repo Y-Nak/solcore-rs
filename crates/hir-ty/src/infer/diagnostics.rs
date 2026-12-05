@@ -1987,7 +1987,7 @@ fn collect_type_ref_tree<'db>(
                 collect_type_ref_tree(db, *elem, out);
             }
         }
-        TypeRefKind::Error { .. } => {}
+        TypeRefKind::Resolved { .. } | TypeRefKind::Error { .. } => {}
     }
 }
 
@@ -2395,7 +2395,7 @@ fn collect_data_cycle_edges<'db>(
                 collect_data_cycle_edges(db, from, *elem, resolutions, local_defs, names, edges);
             }
         }
-        TypeRefKind::Error { .. } => {}
+        TypeRefKind::Resolved { .. } | TypeRefKind::Error { .. } => {}
     }
 }
 

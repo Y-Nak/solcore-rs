@@ -13,6 +13,19 @@ specialization, and backend regressions.
 ABI metadata support alone does not make a type externally dispatchable. Keep
 ABI JSON, selector spelling, calldata decoding, and result encoding aligned.
 
+## Public arguments and results
+
+Each declared argument and each written result is one ABI value. For example,
+`f(x: (uint256, bool))` signs as `f((uint256,bool))`. `returns ((uint256, bool))`
+describes one tuple output, while `returns (uint256, bool)` describes two outputs.
+Generated dispatch uses `TupleValue` from `std.dispatch` for a tuple boundary.
+Inside a tuple, unmarked products flatten. Write `(TupleValue<(A, B)>, C)` for
+an inner ABI tuple. A bare `()` argument or tuple component denotes the empty
+ABI tuple and occupies zero bytes. A sole `returns (())` retains zero outputs.
+Arrays of unit use `()[]`. A calldata array of product elements with a bare
+unit component currently requires writing that component as `TupleValue<()>`.
+The structural ABI of derived user types retains its existing field spelling.
+
 ## Integer types and checked arithmetic
 
 `signed.sol` provides `int8` .. `int256` and `unsigned.sol` provides `uint8` ..

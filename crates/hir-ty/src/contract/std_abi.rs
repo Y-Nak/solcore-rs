@@ -118,7 +118,8 @@ impl AbiClass {
     pub(super) fn owns_instance(self, db: &dyn Db, instance: DefId<'_>) -> bool {
         self.module().contains(db, instance)
             || (matches!(self, Self::Attribs | Self::Encode | Self::Decode)
-                && StdAbiModule::AbiGeneric.contains(db, instance))
+                && (StdAbiModule::AbiGeneric.contains(db, instance)
+                    || StdAbiModule::Dispatch.contains(db, instance)))
     }
 
     pub(crate) fn from_def(db: &dyn Db, def: DefId<'_>) -> Option<Self> {
@@ -141,6 +142,8 @@ impl AbiClass {
 pub(crate) enum StdAbiType {
     CalldataWordReader,
     MemoryWordReader,
+    TupleValue,
+    ABITuple,
     Method,
     Payable,
     NonPayable,
@@ -155,6 +158,8 @@ impl StdAbiType {
         match self {
             Self::CalldataWordReader => "CalldataWordReader",
             Self::MemoryWordReader => "MemoryWordReader",
+            Self::TupleValue => "TupleValue",
+            Self::ABITuple => "ABITuple",
             Self::Method => "Method",
             Self::Payable => "Payable",
             Self::NonPayable => "NonPayable",
@@ -167,12 +172,15 @@ impl StdAbiType {
 
     fn module(self) -> StdAbiModule {
         match self {
-            Self::Method | Self::Payable | Self::NonPayable => StdAbiModule::Dispatch,
+            Self::Method | Self::Payable | Self::NonPayable | Self::TupleValue => {
+                StdAbiModule::Dispatch
+            }
             Self::CalldataWordReader
             | Self::MemoryWordReader
             | Self::Proxy
             | Self::Memory
             | Self::Calldata
+            | Self::ABITuple
             | Self::Bytes => StdAbiModule::Std,
         }
     }

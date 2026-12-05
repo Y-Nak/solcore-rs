@@ -112,11 +112,13 @@ pub(super) fn constructor_abi_roots<'db>(
     db: &'db dyn Db,
     classes: &FxHashMap<AbiClass, DefId<'db>>,
     args: Ty<'db>,
+    decoded: Ty<'db>,
 ) -> Vec<(AbiEvidenceRole, Pred<'db>)> {
     decode_abi_roots(
         db,
         classes,
         args,
+        decoded,
         StdAbiType::Memory,
         StdAbiType::MemoryWordReader,
     )
@@ -153,6 +155,7 @@ fn method_codec_abi_roots<'db>(
         db,
         classes,
         args,
+        args,
         StdAbiType::Calldata,
         StdAbiType::CalldataWordReader,
     ));
@@ -164,6 +167,7 @@ fn decode_abi_roots<'db>(
     db: &'db dyn Db,
     classes: &FxHashMap<AbiClass, DefId<'db>>,
     args: Ty<'db>,
+    decoded: Ty<'db>,
     location: StdAbiType,
     reader: StdAbiType,
 ) -> Vec<(AbiEvidenceRole, Pred<'db>)> {
@@ -172,7 +176,7 @@ fn decode_abi_roots<'db>(
         let args_proxy = StdAbiType::Proxy.ty(db, vec![args])?;
         let reader = reader.ty(db, Vec::new())?;
         let reader_proxy = StdAbiType::Proxy.ty(db, vec![reader])?;
-        let call_ty = Ty::function(db, vec![source, args_proxy, reader_proxy], args);
+        let call_ty = Ty::function(db, vec![source, args_proxy, reader_proxy], decoded);
         Some(function_abi_roots(
             db,
             classes,
