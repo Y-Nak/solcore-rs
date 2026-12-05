@@ -399,7 +399,7 @@ impl<'a, 'db> StorageLowerer<'a, 'db> {
                     && let Some(slot) = self.mapping_field(name.as_str()).map(|field| field.slot)
                 {
                     // A whole mapping field as an assignment target goes
-                    // through `CanStore.store`, which
+                    // through `CanWrite.write`, which
                     // evaluates the rhs and then hits an `unimplemented()`
                     // runtime trap.
                     self.mapping_value_helper_used = true;

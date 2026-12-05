@@ -233,6 +233,65 @@ impl<t> Both<t, t> where t: Parent {}
 }
 
 #[test]
+fn signed_literals_keep_their_value_and_conversion_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("main.sol");
+    let minima = [
+        (8, "-128"),
+        (16, "-32768"),
+        (32, "-2147483648"),
+        (64, "-9223372036854775808"),
+        (128, "-170141183460469231731687303715884105728"),
+        (
+            256,
+            "-57896044618658097711785492504343953926634992332820282019728792003956564819968",
+        ),
+    ];
+    let mut source =
+        String::from("pragma solcore;\nimport * from std;\nimport * from std.signed;\n");
+    for (bits, min) in minima {
+        source.push_str(&format!(
+            "function min{bits}() returns (int{bits}) {{ return {min}; }}\n\
+             function one{bits}() returns (int{bits}) {{ return -1; }}\n"
+        ));
+    }
+    source.push_str(
+        "function hex() returns (int16) { return -0x80; }\n\
+         function zero() returns (int8) { return -0x0; }\n\
+         function neg(x: int8) returns (int8) { return -x; }\n\
+         function sub(x: int8) returns (int8) { return 0 - x; }\n",
+    );
+    fs::write(&entry, source).unwrap();
+    let docs = emit_sail_documents(&entry);
+    let main: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
+    let functions = main["functions"].as_array().unwrap();
+    let returned = |name: &str| {
+        let qualified = format!("main:main.{name}");
+        let function = functions.iter().find(|f| f["name"] == qualified).unwrap();
+        &function["body"][0]["value"]
+    };
+    let literal = |bits: u32, value: &str| {
+        serde_json::json!({
+            "k": "lit", "int": value,
+            "via": { "impl": format!("std:signed.impl#Int<int{bits}>"), "tyArgs": [], "sub": [] },
+            "ty": { "adt": format!("std:signed.int{bits}"), "args": [] }
+        })
+    };
+    for (bits, min) in minima {
+        assert_eq!(returned(&format!("min{bits}")), &literal(bits, min));
+        assert_eq!(returned(&format!("one{bits}")), &literal(bits, "-1"));
+    }
+    assert_eq!(returned("hex"), &literal(16, "-128"));
+    assert_eq!(returned("zero"), &literal(8, "0"));
+    let neg = returned("neg");
+    assert_eq!(neg, returned("sub"));
+    assert_eq!(neg["means"]["callee"]["trait"], "std:std.Sub");
+    assert_eq!(neg["means"]["callee"]["method"], "sub");
+    assert_eq!(neg["means"]["args"][0], literal(8, "0"));
+    assert_eq!(neg["means"]["args"][1]["name"], "x");
+}
+
+#[test]
 fn function_values_keep_type_arguments_that_appear_only_in_constraints() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../specialize/tests/fixtures/function_value_evidence/main.sol");

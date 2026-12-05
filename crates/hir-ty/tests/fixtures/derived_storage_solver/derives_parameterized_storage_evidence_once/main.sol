@@ -8,6 +8,7 @@ trait Generic<a, rep> {}
 trait StorageDeriving<self> {}
 trait StorageSize<self> {}
 trait CanStore<slot, value> {}
+trait CanWrite<slot, value> {}
 
 enum storage<ty> {
     storage(word)
@@ -15,6 +16,7 @@ enum storage<ty> {
 
 impl StorageSize<word> {}
 impl CanStore<storage<word>, word> {}
+impl CanWrite<storage<word>, word> {}
 
 enum Box<a> {
     Box(a)

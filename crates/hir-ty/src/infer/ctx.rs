@@ -521,6 +521,9 @@ impl<'db> InferCtx<'db> {
             | ObligationSource::StringCoercion { body, expr }
             | ObligationSource::FunctionValue { body, expr, .. }
             | ObligationSource::ClassMethod { body, expr } => self.expr_label_span(*body, *expr),
+            ObligationSource::StorageWrite { body, place, .. } => {
+                self.expr_label_span(*body, *place)
+            }
             ObligationSource::CallSite {
                 body, call_expr, ..
             } => self.expr_label_span(*body, *call_expr),

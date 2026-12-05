@@ -4343,7 +4343,7 @@ contract CollectionArray {
                 if matches!(
                     &function.origin,
                     MonoFunctionOrigin::InstanceMethod { class, method, .. }
-                        if class == "CanStore" && (method == "load" || method == "store")
+                        if (class == "CanStore" && method == "load") || (class == "CanWrite" && method == "write")
                 )
         )),
         "{:?}",
@@ -4377,7 +4377,7 @@ contract NestedBool {
                 if matches!(
                     &function.origin,
                     MonoFunctionOrigin::InstanceMethod { class, method, .. }
-                        if class == "CanStore" && method == "store"
+                        if class == "CanWrite" && method == "write"
                 )
         )),
         "{:?}",

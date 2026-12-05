@@ -1426,8 +1426,12 @@ fn builtin_ctor(ctor: hir_nameres::BuiltinCtor) -> &'static str {
     }
 }
 
-/// A literal's value in decimal digits.
+/// The signed mathematical value before conversion by the literal's `Int` instance.
 fn decimal(text: &str) -> R<String> {
+    let (negative, text) = match text.strip_prefix('-') {
+        Some(magnitude) => (true, magnitude),
+        None => (false, text),
+    };
     let digits = text.replace('_', "");
     let (radix, digits) = match digits
         .strip_prefix("0x")
@@ -1458,6 +1462,9 @@ fn decimal(text: &str) -> R<String> {
     let mut out = limbs.pop().unwrap_or(0).to_string();
     for limb in limbs.iter().rev() {
         out.push_str(&format!("{limb:09}"));
+    }
+    if negative && out != "0" {
+        out.insert(0, '-');
     }
     Ok(out)
 }
@@ -2119,7 +2126,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
     }
 
     /// `base[index] = value` at a collection in storage: the place is taken
-    /// once and kept, then `CanStore.store` writes to it. The parser writes
+    /// once and kept, then `CanWrite.write` writes to it. The parser writes
     /// `base[index] op= value` as `base[index] = base[index] op value`, and
     /// that read is of the kept place.
     fn storage_index_store(
@@ -2147,7 +2154,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         let value = value?;
         let unit = Ty::unit(db);
         let store_ty = Ty::function(db, vec![place_ty, self.sem_ty(body, rhs)?], unit);
-        let callee = self.field_method("CanStore", "store", store_ty)?;
+        let callee = self.field_method("CanWrite", "write", store_ty)?;
         let store = node(
             "call",
             vec![
@@ -3305,6 +3312,7 @@ fn derived_kind(kind: &DerivedClauseKind<'_>) -> &'static str {
         DerivedClauseKind::AbiDecode { .. } => "AbiDecode",
         DerivedClauseKind::StorageSize { .. } => "StorageSize",
         DerivedClauseKind::CanStore { .. } => "CanStore",
+        DerivedClauseKind::CanWrite { .. } => "CanWrite",
         DerivedClauseKind::Class { .. } => "Class",
         DerivedClauseKind::Closure => "Closure",
     }

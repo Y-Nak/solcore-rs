@@ -16,6 +16,10 @@ A `uint256` field starts at `0` automatically, so this contract does not need a 
 `add` updates that field; `read` returns it.
 A new instance starts at zero again.
 
+The `CanWrite` trait lets std assign a value in storage. A mapping has no
+whole-value writer. For a mapping field `balances`, use `balances[key] = v`
+to write one entry. With `let t = balances;`, `t` refers to the same entries.
+
 ## Explore one instance
 
 In the **Run** tab, select **Try calls** and use **Reset contract** if a session already exists.

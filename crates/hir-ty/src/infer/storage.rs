@@ -16,6 +16,9 @@ impl<'db> InferCtx<'db> {
             return false;
         }
         let field_ty = self.infer_expr(body, lhs);
+        if self.reject_mapping_value_write(body, lhs, rhs, field_ty.clone()) {
+            return true;
+        }
         if let Some(op) = op.binary_op() {
             self.infer_bin_op(body, lhs, lhs, op, rhs, Some(field_ty));
         } else {
@@ -38,8 +41,40 @@ impl<'db> InferCtx<'db> {
             && let Some(storage_ty) = self.infer_storage_ref_expr(body, base, false)
         {
             let value_ty = self.instantiate_field(field, ObligationSource::Scheme);
-            self.push_assign_obligation(storage_ty, value_ty, ObligationSource::Scheme);
+            let class = if self.lookup_class_id("Assign").is_some() {
+                "Assign"
+            } else {
+                "CanWrite"
+            };
+            self.push_storage_write(class, storage_ty, value_ty, body, lhs, rhs);
         }
+        true
+    }
+
+    /// A bare mapping tag can be the member of a handwritten aggregate, or
+    /// the inferred place when the source imports mapping without storage.
+    /// Neither permits replacing the mapping. A local storage handle can rebind.
+    fn reject_mapping_value_write(
+        &mut self,
+        body: FuncBody<'db>,
+        lhs: Id<Expr<'db>>,
+        rhs: Id<Expr<'db>>,
+        ty: InferTy<'db>,
+    ) -> bool {
+        let ty = self.normalize_aliases(ty);
+        if !matches!(self.engine.resolve(ty), InferTy::Named { ctor: TyCtor::User(user), .. }
+            if crate::support::is_canonical_std_def_named(self.db, user.def, "mapping"))
+        {
+            return false;
+        }
+        self.infer_expr(body, rhs);
+        self.emit_expr_error(
+            body,
+            lhs,
+            TypeckDiagnostic::WholeMappingWrite {
+                span: self.expr_label_span(body, lhs),
+            },
+        );
         true
     }
 
@@ -67,13 +102,16 @@ impl<'db> InferCtx<'db> {
         let Some(lhs_ty) = self.infer_storage_ref_expr(body, lhs, false) else {
             return false;
         };
+        if self.reject_mapping_value_write(body, lhs, rhs, lhs_ty.clone()) {
+            return true;
+        }
         let is_contract_field = self.is_contract_field_assign_target_expr(body, lhs);
         let uses_assign = is_contract_field && self.lookup_class_id("Assign").is_some();
         if matches!(body.exprs(self.db).get(rhs).kind, ExprKind::Array(_)) && is_contract_field {
             return self.infer_storage_array_literal_assign(body, lhs, rhs, lhs_ty);
         }
         // A leading-dot constructor is resolved when its expression is typed,
-        // before the `Assign` or `CanStore` instance chooses a value type, so
+        // before the `Assign` or `CanWrite` instance chooses a value type, so
         // it names a constructor of the declared type of the location.
         let shorthand_ty = if self.is_shorthand_ctor_expr(body, rhs) {
             self.storage_value_ty(lhs_ty.clone())
@@ -90,14 +128,9 @@ impl<'db> InferCtx<'db> {
         };
         let rhs_ty = self.infer_expr_expected(body, rhs, Some(expected_rhs.clone()));
         self.unify_expr(body, rhs, expected_rhs, rhs_ty.clone());
-        if uses_assign {
-            // A field write lowers through `Assign.assign`.
-            // A specific Assign instance may intentionally accept a value
-            // different from the field's ordinary CanStore load type.
-            self.push_assign_obligation(lhs_ty, rhs_ty.clone(), ObligationSource::Scheme);
-        } else {
-            self.push_can_store_obligation(lhs_ty, rhs_ty.clone(), ObligationSource::Scheme);
-        }
+        // A specific Assign may accept a different type than the reader returns.
+        let class = if uses_assign { "Assign" } else { "CanWrite" };
+        self.push_storage_write(class, lhs_ty, rhs_ty.clone(), body, lhs, rhs);
         self.expr_tys.push((body, lhs, rhs_ty));
         true
     }
@@ -594,10 +627,13 @@ impl<'db> InferCtx<'db> {
                 ctor: storage_ctor,
                 args: vec![storage_elem_ty],
             };
-            self.push_can_store_obligation(
+            self.push_storage_write(
+                "CanWrite",
                 storage_elem_ref,
                 value_elem_ty.clone(),
-                ObligationSource::Scheme,
+                body,
+                lhs,
+                rhs,
             );
             self.push_typedef_word_obligation(value_elem_ty, ObligationSource::Scheme);
         } else {
@@ -864,7 +900,14 @@ impl<'db> InferCtx<'db> {
         if self.storage_array_elem_ty(loaded.clone()).is_some() {
             return loaded;
         }
-        self.push_can_store_obligation(storage_ty, loaded.clone(), ObligationSource::Scheme);
+        if let Some(class) = self.lookup_class_id("CanStore") {
+            self.pending.push(PendingObligation {
+                class,
+                main: storage_ty,
+                args: vec![loaded.clone()],
+                source: ObligationSource::Scheme,
+            });
+        }
         loaded
     }
 
@@ -939,38 +982,43 @@ impl<'db> InferCtx<'db> {
         def.name(self.db).as_deref() == Some(name) && arity.is_none_or(|arity| args.len() == arity)
     }
 
-    fn push_can_store_obligation(
+    fn push_storage_write(
         &mut self,
-        storage_ty: InferTy<'db>,
-        loaded_ty: InferTy<'db>,
-        source: ObligationSource<'db>,
-    ) {
-        let Some(class) = self.lookup_class_id("CanStore") else {
-            return;
-        };
-        self.pending.push(PendingObligation {
-            class,
-            main: storage_ty,
-            args: vec![loaded_ty],
-            source,
-        });
-    }
-
-    fn push_assign_obligation(
-        &mut self,
+        class_name: &str,
         storage_ty: InferTy<'db>,
         value_ty: InferTy<'db>,
-        source: ObligationSource<'db>,
+        body: FuncBody<'db>,
+        place: Id<Expr<'db>>,
+        value: Id<Expr<'db>>,
     ) {
-        let Some(class) = self.lookup_class_id("Assign") else {
-            return;
-        };
-        self.pending.push(PendingObligation {
-            class,
-            main: storage_ty,
-            args: vec![value_ty],
-            source,
-        });
+        let mut class = self.lookup_class_id(class_name);
+        if !matches!(class, Some(ClassId::User(def)) if crate::support::is_canonical_std_def_named(self.db, def, class_name))
+            && let InferTy::Named {
+                ctor: TyCtor::User(user),
+                ..
+            } = self.engine.resolve(storage_ty.clone())
+            && crate::support::is_canonical_std_def_named(self.db, user.def, "storage")
+        {
+            class = crate::support::sibling_class(self.db, user.def, class_name).map(ClassId::User);
+        }
+        if let Some(class) = class {
+            self.pending.push(PendingObligation {
+                class,
+                main: storage_ty,
+                args: vec![value_ty],
+                source: ObligationSource::StorageWrite { body, place, value },
+            });
+        } else if self.storage_type_ctor().is_some() {
+            // Without a storage library, raw contract fields use their declared
+            // type directly. A library-defined storage reference needs a writer.
+            let diagnostic = TypeckDiagnostic::MissingStorageWriter {
+                span: self.expr_label_span(body, place),
+                place: self.display_infer_ty(storage_ty),
+                trait_available: false,
+            };
+            self.poison_failed_write(body, place, value, value_ty);
+            self.diagnostics.push(diagnostic);
+        }
     }
 
     pub(super) fn push_typedef_word_obligation(

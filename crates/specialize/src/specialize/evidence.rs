@@ -350,6 +350,25 @@ impl<'db> Driver<'db> {
                 depth,
             ),
             Evidence::Derived {
+                kind: DerivedClauseKind::CanStore { .. },
+                ..
+            } if method == "store"
+                && let Some((_, writer)) = method_bindings.iter().find(|(pred, _)| {
+                    matches!(pred.kind(self.db), PredKind::InClass { class: ClassId::User(def), .. }
+                    if is_canonical_std_def_named(self.db, *def, "CanWrite"))
+                }) =>
+            {
+                // CanStore.store forwards the caller's method-local dictionary, including
+                // a handwritten writer for a type whose load is compiler-derived.
+                self.resolve_class_method_call(
+                    "write",
+                    writer.clone(),
+                    target_ty,
+                    call_span,
+                    depth + 1,
+                )
+            }
+            Evidence::Derived {
                 kind: DerivedClauseKind::CanStore { adt, storage_size },
                 pred,
                 sub_evidence,
@@ -358,6 +377,24 @@ impl<'db> Driver<'db> {
                 DerivedStorageKey {
                     adt,
                     family: DerivedStorageFamily::CanStore,
+                    storage_size: Some(storage_size),
+                    method: method.to_owned(),
+                    pred,
+                    target_ty,
+                    sub_evidence,
+                },
+                call_span,
+                depth,
+            ),
+            Evidence::Derived {
+                kind: DerivedClauseKind::CanWrite { adt, storage_size },
+                pred,
+                sub_evidence,
+                ..
+            } => self.specialize_derived_storage(
+                DerivedStorageKey {
+                    adt,
+                    family: DerivedStorageFamily::CanWrite,
                     storage_size: Some(storage_size),
                     method: method.to_owned(),
                     pred,

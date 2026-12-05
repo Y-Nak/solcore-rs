@@ -11,6 +11,8 @@ pub(super) struct DerivedStorageClauseSource<'db> {
     pub storage_size: DefId<'db>,
     /// `CanStore` class.
     pub can_store: DefId<'db>,
+    /// Write class, when the storage library supplies it.
+    pub can_write: Option<DefId<'db>>,
     /// `storage<ty>` data type.
     pub storage: DefId<'db>,
 }
@@ -87,19 +89,21 @@ pub(crate) fn contract_field_storage_predicate<'db>(
 }
 
 /// Returns the definition-side implementation goal for a selected derived
-/// `CanStore` clause.
+/// storage access clause.
 ///
 /// The clause context itself is solved at the use site.  Its generated methods,
 /// however, delegate to the Generic representation and must resolve structural
 /// instances where the ADT was defined.  Reintroducing the concrete context as
 /// local givens models type-checking that generated instance body without
 /// making consumers import `StorageGeneric` themselves.
-fn derived_can_store_implementation_goal<'db>(
+fn derived_access_implementation_goal<'db>(
     db: &'db dyn Db,
     evidence: &Evidence<'db>,
 ) -> Option<(TraitEnvId<'db>, Pred<'db>)> {
     let Evidence::Derived {
-        kind: DerivedClauseKind::CanStore { adt, storage_size },
+        kind:
+            DerivedClauseKind::CanStore { adt, storage_size }
+            | DerivedClauseKind::CanWrite { adt, storage_size },
         pred,
         sub_evidence,
     } = evidence
@@ -107,7 +111,7 @@ fn derived_can_store_implementation_goal<'db>(
         return None;
     };
     let PredKind::InClass {
-        class: ClassId::User(can_store),
+        class: ClassId::User(access_class),
         main: storage_main,
         args,
     } = pred.kind(db)
@@ -151,13 +155,13 @@ fn derived_can_store_implementation_goal<'db>(
     let plan = derived_generic_plan_with_resolutions(db, scope.module, item_resolutions, &info);
     let rep = substitute_bound_tys(db, plan.rep, main_args);
     let rep_storage = Ty::named(db, *storage_ctor, vec![rep]);
-    let goal = Pred::in_class(db, ClassId::User(*can_store), rep_storage, vec![rep]);
+    let goal = Pred::in_class(db, ClassId::User(*access_class), rep_storage, vec![rep]);
 
     let mut givens = Vec::with_capacity(main_args.len() * 2);
     givens.extend(main_args.iter().map(|arg| {
         Pred::in_class(
             db,
-            ClassId::User(*can_store),
+            ClassId::User(*access_class),
             Ty::named(db, *storage_ctor, vec![*arg]),
             vec![*arg],
         )
@@ -173,52 +177,64 @@ fn derived_can_store_implementation_goal<'db>(
 
 /// First unsatisfied generated-method obligation found while recursively
 /// validating a storage evidence tree.
-pub(crate) struct DerivedCanStoreImplementationFailure<'db> {
+pub(crate) struct DerivedStorageImplementationFailure<'db> {
     pub pred: Pred<'db>,
     pub report: Option<SolverReport<'db>>,
 }
 
-/// Validates every compiler-derived `CanStore` dictionary reachable from a
-/// field's selected evidence, including derived ADTs nested inside another
-/// ADT's Generic representation.
-pub(crate) fn derived_can_store_implementation_failure<'db>(
-    db: &'db dyn Db,
-    evidence: &Evidence<'db>,
-) -> Option<DerivedCanStoreImplementationFailure<'db>> {
-    let mut visited = FxHashSet::default();
-    validate_can_store_evidence(db, evidence, &mut visited)
+#[derive(Clone, Copy)]
+pub(crate) enum StorageAccess {
+    Read,
+    Write,
 }
 
-fn validate_can_store_evidence<'db>(
+/// Checks the generated representation operations in the ADT's own environment.
+/// A field declaration checks its reader. Selecting a writer checks its writer
+/// even when the body containing the write is never specialized.
+pub(crate) fn derived_storage_implementation_failure<'db>(
     db: &'db dyn Db,
     evidence: &Evidence<'db>,
-    visited: &mut FxHashSet<(DefId<'db>, Pred<'db>)>,
-) -> Option<DerivedCanStoreImplementationFailure<'db>> {
+    access: StorageAccess,
+) -> Option<DerivedStorageImplementationFailure<'db>> {
+    let mut visited = FxHashSet::default();
+    validate_storage_evidence(db, evidence, access, &mut visited)
+}
+
+fn validate_storage_evidence<'db>(
+    db: &'db dyn Db,
+    evidence: &Evidence<'db>,
+    access: StorageAccess,
+    visited: &mut FxHashSet<Pred<'db>>,
+) -> Option<DerivedStorageImplementationFailure<'db>> {
     match evidence {
         Evidence::Derived {
-            kind: DerivedClauseKind::CanStore { adt, .. },
+            kind,
             pred,
             sub_evidence,
-        } => {
-            if !visited.insert((*adt, *pred)) {
+        } if matches!(
+            (access, kind),
+            (StorageAccess::Read, DerivedClauseKind::CanStore { .. })
+                | (StorageAccess::Write, DerivedClauseKind::CanWrite { .. })
+        ) =>
+        {
+            if !visited.insert(*pred) {
                 return None;
             }
             for child in sub_evidence {
-                if let Some(failure) = validate_can_store_evidence(db, child, visited) {
+                if let Some(failure) = validate_storage_evidence(db, child, access, visited) {
                     return Some(failure);
                 }
             }
-            let Some((env, implementation_pred)) =
-                derived_can_store_implementation_goal(db, evidence)
+            let Some((env, implementation_pred)) = derived_access_implementation_goal(db, evidence)
             else {
-                return Some(DerivedCanStoreImplementationFailure {
+                return Some(DerivedStorageImplementationFailure {
                     pred: *pred,
                     report: None,
                 });
             };
             let report = solve_report(db, env, canonical_goal(db, implementation_pred));
             if report.exhausted {
-                return Some(DerivedCanStoreImplementationFailure {
+                return Some(DerivedStorageImplementationFailure {
                     pred: implementation_pred,
                     report: Some(report),
                 });
@@ -228,22 +244,22 @@ fn validate_can_store_evidence<'db>(
                 ..
             } = report.solution.clone()
             else {
-                return Some(DerivedCanStoreImplementationFailure {
+                return Some(DerivedStorageImplementationFailure {
                     pred: implementation_pred,
                     report: Some(report),
                 });
             };
-            validate_can_store_evidence(db, &implementation_evidence, visited)
+            validate_storage_evidence(db, &implementation_evidence, access, visited)
         }
         Evidence::Derived { sub_evidence, .. } | Evidence::Instance { sub_evidence, .. } => {
             for child in sub_evidence {
-                if let Some(failure) = validate_can_store_evidence(db, child, visited) {
+                if let Some(failure) = validate_storage_evidence(db, child, access, visited) {
                     return Some(failure);
                 }
             }
             None
         }
-        Evidence::Superclass { child, .. } => validate_can_store_evidence(db, child, visited),
+        Evidence::Superclass { child, .. } => validate_storage_evidence(db, child, access, visited),
         Evidence::Builtin { .. } => None,
     }
 }
@@ -298,6 +314,7 @@ fn storage_clause_source_from_lookup<'db>(
         marker,
         storage_size,
         can_store,
+        can_write: crate::support::sibling_class(db, can_store, "CanWrite"),
         storage,
     })
 }
@@ -338,7 +355,7 @@ fn adt_named<'db>(db: &'db dyn Db, def: DefId<'db>, name: &str) -> Option<()> {
 }
 
 /// Adds the concrete `T:StorageSize` and
-/// `storage<T>: CanStore<T>` clauses emitted by DeriveGeneric.
+/// `storage<T>: CanStore<T>` and `storage<T>: CanWrite<T>` clauses emitted by DeriveGeneric.
 pub(super) fn push_derived_storage_clauses<'db>(
     db: &'db dyn Db,
     clauses: &mut Vec<ProgramClause<'db>>,
@@ -389,34 +406,29 @@ pub(super) fn push_derived_storage_clauses<'db>(
             vec![stored],
         )
     };
-    let mut conditions = Vec::with_capacity(params.len() * 2);
-    conditions.extend(params.iter().map(|param| {
-        Pred::in_class(
-            db,
-            ClassId::User(source.can_store),
-            storage_ty(*param),
-            vec![*param],
-        )
-    }));
-    conditions.extend(
-        params.iter().map(|param| {
+    let storage_size = source.storage_size;
+    let mut add_access = |class, kind| {
+        let mut conditions = Vec::with_capacity(params.len() * 2);
+        conditions.extend(params.iter().map(|param| {
+            Pred::in_class(db, ClassId::User(class), storage_ty(*param), vec![*param])
+        }));
+        conditions.extend(params.iter().map(|param| {
             Pred::in_class(db, ClassId::User(source.storage_size), *param, Vec::new())
-        }),
+        }));
+        clauses.push(ProgramClause {
+            binder_count: info.type_vars.len() as u32,
+            head: Pred::in_class(db, ClassId::User(class), storage_ty(main), vec![main]),
+            conditions,
+            origin: ClauseOrigin::Derived(kind),
+        });
+    };
+    add_access(
+        source.can_store,
+        DerivedClauseKind::CanStore { adt, storage_size },
     );
-    clauses.push(ProgramClause {
-        binder_count: info.type_vars.len() as u32,
-        head: Pred::in_class(
-            db,
-            ClassId::User(source.can_store),
-            storage_ty(main),
-            vec![main],
-        ),
-        conditions,
-        origin: ClauseOrigin::Derived(DerivedClauseKind::CanStore {
-            adt,
-            storage_size: source.storage_size,
-        }),
-    });
+    if let Some(can_write) = source.can_write {
+        add_access(can_write, DerivedClauseKind::CanWrite { adt, storage_size });
+    }
 }
 
 fn substitute_bound_tys<'db>(db: &'db dyn Db, ty: Ty<'db>, args: &[Ty<'db>]) -> Ty<'db> {
