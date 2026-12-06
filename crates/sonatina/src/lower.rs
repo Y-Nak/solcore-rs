@@ -2676,6 +2676,7 @@ fn yul_symbol(expr: &YulExpr<'_>) -> Option<String> {
 }
 
 fn decode_hex_word(hex: &str) -> Result<Vec<u8>, TranslationError> {
+    let hex = hex.trim_start_matches('0');
     if hex.len() > 64 || !hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
         return Err(TranslationError::new(format!(
             "invalid 256-bit hexadecimal literal `0x{hex}`"

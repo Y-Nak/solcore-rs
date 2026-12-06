@@ -83,6 +83,7 @@ impl DiagnosticCode {
     pub const NAMERES_DUPLICATE_PATTERN_BINDING: &'static str = "SC0123";
     pub const NAMERES_DUPLICATE_LIST_NAME: &'static str = "SC0124";
     pub const NAMERES_YUL_VARIABLE_FUNCTION: &'static str = "SC0125";
+    pub const NAMERES_UNUSED_IMPL_TYPE_PARAMETER: &'static str = "SC0126";
 
     pub const TYPECK_MISMATCH: &'static str = "SC0201";
     pub const TYPECK_RECURSIVE_TYPE_OR_UNKNOWN_INSTANCE_METHOD: &'static str = "SC0202";
@@ -275,6 +276,10 @@ impl DiagnosticCode {
         DiagnosticCodeEntry::new(
             "NAMERES_YUL_VARIABLE_FUNCTION",
             Self::NAMERES_YUL_VARIABLE_FUNCTION,
+        ),
+        DiagnosticCodeEntry::new(
+            "NAMERES_UNUSED_IMPL_TYPE_PARAMETER",
+            Self::NAMERES_UNUSED_IMPL_TYPE_PARAMETER,
         ),
         DiagnosticCodeEntry::new("TYPECK_MISMATCH", Self::TYPECK_MISMATCH),
         DiagnosticCodeEntry::new(
