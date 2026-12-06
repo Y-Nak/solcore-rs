@@ -9,6 +9,38 @@ use std::{
 mod empty_tuple_abi;
 
 #[test]
+fn assembly_control_is_checked_before_emission() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../uitest/tests/fixtures/typeck/yul_control/main.sol");
+    let out = tempfile::tempdir().unwrap();
+    let diagnostics = |mode: Option<&str>| {
+        let result = Command::new(env!("CARGO_BIN_EXE_solcore-driver"))
+            .args(mode)
+            .args(["--diagnostic-format", "short", "-o"])
+            .arg(out.path())
+            .arg(&input)
+            .output()
+            .unwrap();
+        assert!(!result.status.success(), "{mode:?}");
+        String::from_utf8(result.stderr).unwrap()
+    };
+    let checked = diagnostics(None);
+    for keyword in ["break", "continue", "leave"] {
+        assert!(checked.contains(&format!("error[SC0251]: Yul `{keyword}` requires")));
+    }
+    for mode in [
+        "--emit-yul",
+        "--emit-sonatina",
+        "--emit-sail",
+        "--emit-hull",
+        "--abi",
+    ] {
+        assert_eq!(diagnostics(Some(mode)), checked, "{mode}");
+    }
+    assert_eq!(out.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
 fn cli_prints_help_and_version() {
     let help = Command::new(env!("CARGO_BIN_EXE_solcore-driver"))
         .arg("--help")

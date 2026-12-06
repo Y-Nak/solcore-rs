@@ -301,7 +301,8 @@ pub enum TypeckDiagnostic {
     MisplacedYulControl {
         span: LabelSpan,
         keyword: &'static str,
-        reason: &'static str,
+        label: &'static str,
+        enclosing_source_loop: bool,
     },
     /// `SC0245`: an inline Yul function shadows a builtin operation.
     ReservedYulFunction {
@@ -969,10 +970,20 @@ impl TypeckDiagnostic {
                 };
                 diagnostic.with_primary_label_span(span.clone(), Some("one value required here"))
             }
-            TypeckDiagnostic::MisplacedYulControl { span, keyword, reason } => {
-                Diagnostic::error(format!("Yul `{keyword}` is not allowed {reason}"))
+            TypeckDiagnostic::MisplacedYulControl { span, keyword, label, enclosing_source_loop } => {
+                let target = if *keyword == "leave" {
+                    "a Yul function defined in this assembly block"
+                } else {
+                    "a Yul for-loop body in this assembly block"
+                };
+                let diagnostic = Diagnostic::error(format!("Yul `{keyword}` requires {target}"))
                     .with_code(DiagnosticCode::TYPECK_MISPLACED_YUL_CONTROL)
-                    .with_primary_label_span(span.clone(), Some("no valid target here"))
+                    .with_primary_label_span(span.clone(), Some(*label));
+                if *enclosing_source_loop {
+                    diagnostic.with_note("an assembly block cannot break or continue a source loop")
+                } else {
+                    diagnostic
+                }
             }
             TypeckDiagnostic::ReservedYulFunction { span, name } => {
                 Diagnostic::error(format!("cannot redefine Yul builtin function `{name}`"))

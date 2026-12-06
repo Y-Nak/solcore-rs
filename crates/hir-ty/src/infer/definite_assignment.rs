@@ -411,8 +411,9 @@ impl<'db> BodyCheck<'_, 'db> {
                     self.yul_stmts(post, &mut flow.loop_post(&iteration));
                 }
                 YulStmtKind::Continue => flow.continue_loop(),
-                YulStmtKind::Leave | YulStmtKind::Break => flow.next = None,
-                YulStmtKind::FunctionDef { .. } | YulStmtKind::Error => {}
+                YulStmtKind::Break => flow.next = None,
+                // A valid leave is inside a Yul function, which cannot capture source locals.
+                YulStmtKind::FunctionDef { .. } | YulStmtKind::Leave | YulStmtKind::Error => {}
             }
         }
     }

@@ -19,6 +19,8 @@ struct YulScope<'db> {
     functions: FxHashMap<String, YulFunctionSig<'db>>,
     value_boundary: bool,
     loop_region: Option<YulLoopRegion>,
+    // Only the root records the source context, for diagnostics.
+    enclosing_source_loop: bool,
 }
 
 impl<'db> InferCtx<'db> {
@@ -29,9 +31,8 @@ impl<'db> InferCtx<'db> {
     ) -> InferTy<'db> {
         // Assembly can access surrounding Sail locals, but its declarations
         // belong only to this assembly block's Yul scope.
-        // The backends embed inline Yul in the enclosing source loop body.
         let mut scopes = vec![YulScope {
-            loop_region: (self.source_loop_body == Some(source)).then_some(YulLoopRegion::Body),
+            enclosing_source_loop: self.source_loop_body == Some(source),
             ..YulScope::default()
         }];
         self.infer_yul_block_scoped(body, &mut scopes)
@@ -169,30 +170,51 @@ impl<'db> InferCtx<'db> {
                     .rev()
                     .take_while(|scope| !scope.value_boundary)
                     .find_map(|scope| scope.loop_region);
-                let reason = match region {
-                    Some(YulLoopRegion::Init) => Some("in a for-loop initializer"),
-                    Some(YulLoopRegion::Post) => Some("in a for-loop post block"),
-                    None => Some("outside a for-loop body"),
+                let label = match region {
+                    Some(YulLoopRegion::Init) => Some("in this Yul for-loop initializer"),
+                    Some(YulLoopRegion::Post) => Some("in this Yul for-loop post block"),
+                    None => Some("no enclosing Yul for-loop body here"),
                     Some(YulLoopRegion::Body) => None,
                 };
-                if let Some(reason) = reason {
+                if let Some(label) = label {
                     let keyword = if matches!(stmt.kind, YulStmtKind::Break) {
                         "break"
                     } else {
                         "continue"
                     };
-                    self.diagnostics
-                        .push(TypeckDiagnostic::MisplacedYulControl {
-                            span: self.yul_stmt_label_span(stmt),
-                            keyword,
-                            reason,
-                        });
+                    self.misplaced_yul_control(stmt, scopes, keyword, label);
                 }
                 self.unit()
             }
-            YulStmtKind::Leave => self.unit(),
+            YulStmtKind::Leave => {
+                if !self.yul_value_boundary_active(scopes) {
+                    self.misplaced_yul_control(
+                        stmt,
+                        scopes,
+                        "leave",
+                        "no enclosing Yul function here",
+                    );
+                }
+                self.unit()
+            }
             YulStmtKind::Error => InferTy::Error,
         }
+    }
+
+    fn misplaced_yul_control(
+        &mut self,
+        stmt: &YulStmt<'db>,
+        scopes: &[YulScope<'db>],
+        keyword: &'static str,
+        label: &'static str,
+    ) {
+        self.diagnostics
+            .push(TypeckDiagnostic::MisplacedYulControl {
+                span: self.yul_stmt_label_span(stmt),
+                keyword,
+                label,
+                enclosing_source_loop: scopes[0].enclosing_source_loop,
+            });
     }
 
     fn infer_yul_case(&mut self, case: &YulCase<'db>, scopes: &mut Vec<YulScope<'db>>) {
