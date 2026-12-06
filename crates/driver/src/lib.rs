@@ -14,6 +14,7 @@ mod modules;
 mod paths;
 mod pipeline;
 mod prove;
+mod sail_objects;
 mod standard_json;
 mod trace;
 

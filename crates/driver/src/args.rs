@@ -50,6 +50,13 @@ pub(crate) struct Args {
     pub(crate) emit_abi: bool,
     /// Writes one SAIL document per reachable library (`<library>.sail.json`).
     pub(crate) emit_sail: bool,
+    /// Writes the object sidecar beside the SAIL documents; implies `emit_sail`.
+    pub(crate) emit_sail_objects: bool,
+    /// The solc that assembles the sidecar's Yul objects.
+    pub(crate) solc: Option<PathBuf>,
+    /// Library bindings for the sidecar: the identifier as `linkersymbol` spells it
+    /// (`source:Name`) and the address's 20 bytes.
+    pub(crate) link_libraries: Vec<(String, [u8; 20])>,
     /// Optional Hull output target.
     pub(crate) emit_hull: Option<EmitTarget>,
     /// Optional Yul output target.
@@ -83,6 +90,9 @@ impl Args {
             output_dir: None,
             emit_abi: false,
             emit_sail: false,
+            emit_sail_objects: false,
+            solc: None,
+            link_libraries: Vec::new(),
             emit_hull: None,
             emit_yul: None,
             emit_sonatina: None,
@@ -155,6 +165,9 @@ pub(crate) fn parse_args(args: Vec<OsString>) -> Result<ParsedArgs, String> {
     let mut output_dir = None;
     let mut emit_abi = false;
     let mut emit_sail = false;
+    let mut emit_sail_objects = false;
+    let mut solc = None;
+    let mut link_libraries = Vec::new();
     let mut emit_hull = None;
     let mut emit_yul = None;
     let mut emit_sonatina = None;
@@ -189,6 +202,13 @@ pub(crate) fn parse_args(args: Vec<OsString>) -> Result<ParsedArgs, String> {
                     return Err("--emit-sonatina= requires FILE".to_owned());
                 }
                 emit_sonatina = Some(EmitTarget::File(PathBuf::from(value)));
+                continue;
+            }
+            if let Some(value) = strip_os_prefix(&arg, "--solc=") {
+                if value.as_os_str().is_empty() {
+                    return Err("--solc= requires PATH".to_owned());
+                }
+                solc = Some(PathBuf::from(value));
                 continue;
             }
             if let Some(value) = strip_os_prefix(&arg, "--root=") {
@@ -284,6 +304,31 @@ pub(crate) fn parse_args(args: Vec<OsString>) -> Result<ParsedArgs, String> {
             }
             Some("--emit-sail") => {
                 emit_sail = true;
+            }
+            Some("--emit-sail-objects") => {
+                emit_sail_objects = true;
+            }
+            Some(arg) if arg.starts_with("--emit-sail-objects=") => {
+                parse_sail_objects_backend(&arg["--emit-sail-objects=".len()..])?;
+                emit_sail_objects = true;
+            }
+            Some("--solc") => {
+                solc = Some(next_path_option_value(&mut iter, "--solc", "PATH")?);
+            }
+            Some(arg) if arg.starts_with("--solc=") => {
+                let value = &arg["--solc=".len()..];
+                if value.is_empty() {
+                    return Err("--solc= requires PATH".to_owned());
+                }
+                solc = Some(PathBuf::from(value));
+            }
+            Some("--link-library") => {
+                let value =
+                    next_string_option_value(&mut iter, "--link-library", "SOURCE:NAME=ADDRESS")?;
+                link_libraries.push(parse_link_library(&value)?);
+            }
+            Some(arg) if arg.starts_with("--link-library=") => {
+                link_libraries.push(parse_link_library(&arg["--link-library=".len()..])?);
             }
             Some("--emit-hull") => {
                 emit_hull = Some(EmitTarget::Stdout);
@@ -443,6 +488,22 @@ pub(crate) fn parse_args(args: Vec<OsString>) -> Result<ParsedArgs, String> {
     if emit_yul_object.is_some() && emit_yul.is_none() {
         return Err("--emit-yul-object requires --emit-yul".to_owned());
     }
+    if !emit_sail_objects && solc.is_some() {
+        return Err("--solc requires --emit-sail-objects".to_owned());
+    }
+    if !emit_sail_objects && !link_libraries.is_empty() {
+        return Err("--link-library requires --emit-sail-objects".to_owned());
+    }
+    for (index, (identifier, _)) in link_libraries.iter().enumerate() {
+        if link_libraries[..index]
+            .iter()
+            .any(|(earlier, _)| earlier == identifier)
+        {
+            return Err(format!("--link-library binds `{identifier}` twice"));
+        }
+    }
+    // The sidecar is keyed by the hashes of the SAIL documents written beside it.
+    let emit_sail = emit_sail || emit_sail_objects;
     Ok(ParsedArgs::Run(Box::new(Args {
         input,
         main_root,
@@ -457,6 +518,9 @@ pub(crate) fn parse_args(args: Vec<OsString>) -> Result<ParsedArgs, String> {
         output_dir,
         emit_abi,
         emit_sail,
+        emit_sail_objects,
+        solc,
+        link_libraries,
         emit_hull,
         emit_yul,
         emit_sonatina,
@@ -504,6 +568,45 @@ fn parse_prove_args(mut iter: impl Iterator<Item = OsString>) -> Result<ParsedAr
         });
     }
     Ok(ParsedArgs::Prove(args))
+}
+
+/// The sidecar is assembled from the Yul backend's objects. The Sonatina backend
+/// is refused: it rejects `setimmutable`, `loadimmutable` and `linkersymbol`,
+/// and the driver does not run its code generator.
+fn parse_sail_objects_backend(value: &str) -> Result<(), String> {
+    match value {
+        "yul" => Ok(()),
+        "sonatina" => Err(
+            "--emit-sail-objects=sonatina is not supported: the object sidecar is assembled \
+             from the Yul backend's objects by solc; Sonatina refuses setimmutable, \
+             loadimmutable and linkersymbol, and the driver does not run its code generator"
+                .to_owned(),
+        ),
+        _ => Err(format!("--emit-sail-objects must be `yul`, got `{value}`")),
+    }
+}
+
+/// `SOURCE:NAME=ADDRESS`, split at the last `=`; the address is `0x` and 40
+/// hexadecimal digits.
+fn parse_link_library(value: &str) -> Result<(String, [u8; 20]), String> {
+    let malformed = || format!("--link-library must be SOURCE:NAME=ADDRESS, got `{value}`");
+    let (identifier, address) = value.rsplit_once('=').ok_or_else(malformed)?;
+    if !identifier.contains(':') || identifier.ends_with(':') {
+        return Err(malformed());
+    }
+    let digits = address
+        .strip_prefix("0x")
+        .or_else(|| address.strip_prefix("0X"))
+        .filter(|digits| digits.len() == 40 && digits.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or_else(|| {
+            format!("--link-library address must be 0x and 40 hexadecimal digits, got `{address}`")
+        })?;
+    let mut bytes = [0u8; 20];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte =
+            u8::from_str_radix(&digits[2 * index..2 * index + 2], 16).map_err(|_| malformed())?;
+    }
+    Ok((identifier.to_owned(), bytes))
 }
 
 fn validate_input(input: &std::path::Path) -> Result<(), String> {
@@ -727,6 +830,10 @@ Options:
   -o, --output-dir DIR               Directory for emitted artifact and ABI files
   --abi                              Emit a JSON ABI file for each contract
   --emit-sail                        Emit one SAIL document per reachable library
+  --emit-sail-objects[=yul]          Also write sail-objects.json, each contract's linked sections
+                                      assembled by solc from the Yul backend (implies --emit-sail)
+  --solc PATH                        The solc for --emit-sail-objects (default: $SOLC, then solc)
+  --link-library SOURCE:NAME=ADDRESS Bind a library for --emit-sail-objects
   --emit-hull[=FILE]                 Emit Hull to stdout or FILE
   --emit-yul[=FILE]                  Emit Yul strict assembly to stdout or FILE
   --emit-sonatina[=FILE]             Emit Sonatina IR to stdout or FILE

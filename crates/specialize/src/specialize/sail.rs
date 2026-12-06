@@ -7,6 +7,40 @@
 //! results and the evidence the specializer starts from, and writes every
 //! function generically. A function whose body has a form the writer does not
 //! write yet keeps its signature and says which form it was (`refused`).
+//!
+//! # The object sidecar
+//!
+//! A document's functions have no bytecode. For a run whose frame holds a
+//! linked artifact, the driver's `--emit-sail-objects` writes `sail-objects.json`
+//! beside the documents (format `solcore.sail-objects/1`; the documents and their
+//! hashes are the same with or without it). Each entry of its `contracts` names
+//! the document (`library`, `hash`) and the contract row (`contract`, `deploy`,
+//! `runtime`, as the row spells them) and has two `sections`, `creation` and
+//! `runtime`, one for each phase of the object view a frame runs.
+//!
+//! A section has the `backend` that made it (`yul`, assembled by `solc` at its
+//! `revision`, with the `settings` given to it); its `path` in the object tree;
+//! its exact `bytes` in hexadecimal, without constructor arguments, which follow
+//! the creation section only when it runs; the `extents` that its `datasize` and
+//! `dataoffset` literals resolve to, each with the object name the literals spell,
+//! its `kind` (`self`, at offset zero over the whole section, or a direct child
+//! `object`), `offset` and `size`; and its raw `data` items (`name`, `offset`,
+//! `bytes`). The Yul backend embeds exactly one child, the runtime object, in a
+//! creation section and none in a runtime section, and writes no data items, so
+//! no two extents share bytes. These fill the object view's `image` (`path`,
+//! `bytes`, `embeds` from the child extents) and `data`.
+//!
+//! A creation section names the child `template` that `setimmutable` patches and
+//! its `patches`; a runtime section has the `immutables` that `loadimmutable`
+//! reads. Each is a list of keys with their `sites`, the first byte of each
+//! 32-byte slot in the order solc reports them, relative to the template's or
+//! the section's first byte; a key that a literal spells and that has no site is
+//! listed with none. They fill the view's `template`, `patches` and `immutables`.
+//! A section's `links` give each library with its identifier as `linkersymbol`
+//! spells it (`source:Name`), the first byte of each 20-byte site in the section
+//! (a creation section's include its runtime child's) taken before binding, and
+//! its `address` when one was bound, else `null`, with zeros at its sites. They
+//! fill the view's `links`; a library without an address gives no view.
 
 use std::{
     cell::RefCell,

@@ -180,11 +180,20 @@ pub(crate) fn run_compiler() {
                 std::process::exit(1);
             }
         }
-        if let Err(message) = maybe_emit_sail_outputs(&db, entry_file, &args) {
-            eprintln!("{message}");
-            std::process::exit(1);
-        }
-        match maybe_emit_backend_outputs(&db, entry_file, &args) {
+        let documents = match maybe_emit_sail_outputs(&db, entry_file, &args) {
+            Ok(documents) => documents,
+            Err(message) => {
+                eprintln!("{message}");
+                std::process::exit(1);
+            }
+        };
+        match maybe_emit_backend_outputs(
+            &db,
+            entry_file,
+            &entry_key.logical_path,
+            &documents,
+            &args,
+        ) {
             Ok(mut diagnostics) => {
                 apply_warning_policy(&mut diagnostics, args.warning_policy);
                 if !diagnostics.is_empty() {

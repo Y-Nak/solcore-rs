@@ -43,16 +43,18 @@ pub(crate) fn maybe_emit_abi_outputs(
     Ok(())
 }
 
-/// Writes the complete std document and the reachable application libraries.
+/// Writes the complete std document and the reachable application libraries,
+/// and gives back the documents written.
 pub(crate) fn maybe_emit_sail_outputs(
     db: &DriverDb,
     entry_file: SourceFile,
     args: &Args,
-) -> Result<(), String> {
+) -> Result<Vec<specialize::SailDocument>, String> {
     if !args.emit_sail {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    for document in sail_documents(db, entry_file, args)? {
+    let documents = sail_documents(db, entry_file, args)?;
+    for document in &documents {
         let filename = format!("{}.sail.json", document.library);
         write_output_file(
             &PathBuf::from(filename),
@@ -73,7 +75,7 @@ pub(crate) fn maybe_emit_sail_outputs(
             eprintln!("SAIL document:   {count:5}  {form}");
         }
     }
-    Ok(())
+    Ok(documents)
 }
 
 pub(crate) fn sail_documents(
@@ -171,12 +173,20 @@ fn format_abi_collection_error(error: compiler::AbiCollectionError) -> String {
     }
 }
 
+/// `documents` are the SAIL documents written in this run, which the object
+/// sidecar names; `entry_path` is the entry module's logical path.
 pub(crate) fn maybe_emit_backend_outputs(
     db: &DriverDb,
     entry_file: SourceFile,
+    entry_path: &[String],
+    documents: &[specialize::SailDocument],
     args: &Args,
 ) -> Result<Vec<Diagnostic>, BackendFailure> {
-    if args.emit_hull.is_none() && args.emit_yul.is_none() && args.emit_sonatina.is_none() {
+    if args.emit_hull.is_none()
+        && args.emit_yul.is_none()
+        && args.emit_sonatina.is_none()
+        && !args.emit_sail_objects
+    {
         return Ok(Vec::new());
     }
 
@@ -219,6 +229,21 @@ pub(crate) fn maybe_emit_backend_outputs(
             BackendFailure::Message(format!("Sonatina translation failed:\n  {err}"))
         })?;
         write_emit_output(target, args.output_dir.as_deref(), &sonatina)?;
+    }
+    if args.emit_sail_objects {
+        let sidecar = crate::sail_objects::sidecar(db, &program, entry_path, documents, args)
+            .map_err(|err| {
+                BackendFailure::Message(format!(
+                    "cannot write {}: {err}",
+                    crate::sail_objects::FILE_NAME
+                ))
+            })?;
+        write_output_file(
+            Path::new(crate::sail_objects::FILE_NAME),
+            args.output_dir.as_deref(),
+            &sidecar,
+        )
+        .map_err(BackendFailure::Message)?;
     }
     Ok(diagnostics)
 }
