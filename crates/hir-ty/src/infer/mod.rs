@@ -10,8 +10,7 @@ use hir::{
     ast::{
         function::{
             AssignOp, BinOp, Expr, ExprKind, FuncBody, FuncParam, FuncSig, LitKind, MatchArm, Pat,
-            PatKind, Stmt, StmtKind, UnOp, YulCase, YulExpr, YulExprKind, YulLitKind, YulStmt,
-            YulStmtKind,
+            PatKind, Stmt, StmtKind, UnOp, YulExpr, YulExprKind, YulLitKind, YulStmt, YulStmtKind,
         },
         item::{
             AdtCtor, AdtDef, ClassDef, ContractDef, ContractItem, FieldDef, FuncKind, FunctionDef,

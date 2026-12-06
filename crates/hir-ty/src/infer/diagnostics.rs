@@ -301,8 +301,19 @@ pub enum TypeckDiagnostic {
     MisplacedYulControl {
         span: LabelSpan,
         keyword: &'static str,
-        reason: &'static str,
+        label: &'static str,
+        enclosing_source_loop: bool,
     },
+    /// Two case literals denote the same EVM word.
+    DuplicateYulCase { span: LabelSpan, first: LabelSpan },
+    /// A function was defined while checking a Yul for initializer.
+    YulFunctionInLoopInit { span: LabelSpan },
+    /// The argument to the memoryguard builtin is not a direct number.
+    YulMemoryguardLiteral { span: LabelSpan },
+    /// An inline numeric literal is outside the word range.
+    YulNumberTooLarge { span: LabelSpan },
+    /// The decoded bytes do not fit in a Yul string word.
+    YulStringTooLong { span: LabelSpan, bytes: usize },
     /// `SC0245`: an inline Yul function shadows a builtin operation.
     ReservedYulFunction {
         /// Source span for the function name.
@@ -969,10 +980,46 @@ impl TypeckDiagnostic {
                 };
                 diagnostic.with_primary_label_span(span.clone(), Some("one value required here"))
             }
-            TypeckDiagnostic::MisplacedYulControl { span, keyword, reason } => {
-                Diagnostic::error(format!("Yul `{keyword}` is not allowed {reason}"))
+            TypeckDiagnostic::MisplacedYulControl { span, keyword, label, enclosing_source_loop } => {
+                let target = if *keyword == "leave" {
+                    "a Yul function defined in this assembly block"
+                } else {
+                    "a Yul for-loop body in this assembly block"
+                };
+                let diagnostic = Diagnostic::error(format!("Yul `{keyword}` requires {target}"))
                     .with_code(DiagnosticCode::TYPECK_MISPLACED_YUL_CONTROL)
-                    .with_primary_label_span(span.clone(), Some("no valid target here"))
+                    .with_primary_label_span(span.clone(), Some(*label));
+                if *enclosing_source_loop {
+                    diagnostic.with_note("an assembly block cannot break or continue a source loop")
+                } else {
+                    diagnostic
+                }
+            }
+            TypeckDiagnostic::DuplicateYulCase { span, first } => {
+                Diagnostic::error("duplicate Yul switch case value")
+                    .with_code(DiagnosticCode::TYPECK_DUPLICATE_YUL_CASE)
+                    .with_primary_label_span(span.clone(), Some("same word value"))
+                    .with_secondary_label_span(first.clone(), Some("first case with this value"))
+            }
+            TypeckDiagnostic::YulFunctionInLoopInit { span } => {
+                Diagnostic::error("cannot define a Yul function in a for-loop initializer")
+                    .with_code(DiagnosticCode::TYPECK_YUL_FUNCTION_IN_LOOP_INIT)
+                    .with_primary_label_span(span.clone(), Some("function defined here"))
+            }
+            TypeckDiagnostic::YulMemoryguardLiteral { span } => {
+                Diagnostic::error("Yul `memoryguard` requires a numeric literal argument")
+                    .with_code(DiagnosticCode::TYPECK_YUL_MEMORYGUARD_LITERAL)
+                    .with_primary_label_span(span.clone(), Some("expected a decimal or hexadecimal literal"))
+            }
+            TypeckDiagnostic::YulNumberTooLarge { span } => {
+                Diagnostic::error("Yul numeric literal exceeds 256 bits")
+                    .with_code(DiagnosticCode::TYPECK_YUL_NUMBER_TOO_LARGE)
+                    .with_primary_label_span(span.clone(), Some("outside the word range"))
+            }
+            TypeckDiagnostic::YulStringTooLong { span, bytes } => {
+                Diagnostic::error(format!("Yul string literal exceeds 32 bytes (found {bytes})"))
+                    .with_code(DiagnosticCode::TYPECK_YUL_STRING_TOO_LONG)
+                    .with_primary_label_span(span.clone(), Some("string used as a word"))
             }
             TypeckDiagnostic::ReservedYulFunction { span, name } => {
                 Diagnostic::error(format!("cannot redefine Yul builtin function `{name}`"))

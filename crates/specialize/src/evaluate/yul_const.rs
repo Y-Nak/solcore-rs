@@ -257,9 +257,8 @@ fn subst_yul_stmt<'db>(
             cases: cases
                 .into_iter()
                 .map(|case| hir::ast::function::YulCase {
-                    span: case.span,
-                    lit: case.lit,
                     body: subst_yul_block(db, subst, case.body),
+                    ..case
                 })
                 .collect(),
             default: default.map(|body| subst_yul_block(db, subst, body)),

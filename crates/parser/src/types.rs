@@ -894,6 +894,7 @@ pub(crate) enum ParsedYulExprKind<'src> {
 pub(crate) struct ParsedYulCase<'src> {
     /// Span covering the case.
     pub(crate) span: LexSpan,
+    pub(crate) lit_span: LexSpan,
     /// Matched literal.
     pub(crate) lit: ParsedYulLitKind<'src>,
     /// Case body statements.

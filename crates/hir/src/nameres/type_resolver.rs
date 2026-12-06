@@ -141,6 +141,12 @@ impl<'db, 'a> TypeResolver<'db, 'a> {
     }
 
     fn sig(&mut self, sig: &FuncSig<'db>) {
+        diagnostic::check_list_names(
+            self.db,
+            sig.params.atom().iter().filter_map(param_name),
+            "parameter list",
+            &mut self.map.diagnostics,
+        );
         for pred in &sig.preds {
             self.pred(*pred);
         }
