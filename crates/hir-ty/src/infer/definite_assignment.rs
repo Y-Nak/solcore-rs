@@ -73,13 +73,7 @@ impl<'db> InferCtx<'db> {
             .assembly_resolutions
             .iter()
             .filter_map(|occurrence| {
-                let (body, stmt) = let_binding(&occurrence.resolution)?;
-                let StmtKind::Let { name, .. } = &body.stmts(self.db)[stmt].kind else {
-                    return None;
-                };
-                // Generated constructor code shares one span among several Yul names.
-                let reference = SpannedElem::new(*name.atom(), occurrence.span);
-                Some((reference, (body, stmt)))
+                Some((occurrence.reference(), let_binding(&occurrence.resolution)?))
             })
             .collect();
         let body = self.root_body;

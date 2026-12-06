@@ -1350,7 +1350,7 @@ impl<'db> Writer<'db> {
         let assembly = body_map
             .assembly
             .iter()
-            .map(|entry| (entry.span, entry.resolution.clone()))
+            .map(|entry| (entry.reference(), entry.resolution.clone()))
             .collect();
         let mut writer = BodyWriter {
             w: self,
@@ -1397,7 +1397,7 @@ struct BodyWriter<'a, 'db> {
     givens: Vec<Pred<'db>>,
     /// The trait environment the body was inferred in.
     env: hir_ty::TraitEnvId<'db>,
-    assembly: FxHashMap<Span<'db>, hir_nameres::Resolution<'db>>,
+    assembly: FxHashMap<SpannedElem<'db, Ident<'db>>, hir_nameres::Resolution<'db>>,
     locals: FxHashMap<LocalKey<'db>, usize>,
     /// The places kept by the assignments being written: the target's span,
     /// the place's type and the local that holds it.
@@ -3133,7 +3133,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
     fn yul_name(&mut self, name: &SpannedElem<'db, Ident<'db>>) -> Vec<(&'static str, SailJson)> {
         let db = self.db();
         let text = ident_text(db, name);
-        match self.assembly.get(&name.span(db)).cloned() {
+        match self.assembly.get(name).cloned() {
             Some(hir_nameres::Resolution::Local(hir_nameres::LocalBinding::Let { body, stmt })) => {
                 vec![
                     ("local", n(self.local(LocalKey::Let(body, stmt)))),
@@ -3180,7 +3180,11 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                 node("block", vec![("body", a(self.yul_stmts(body, functions)?))])
             }
             YulStmtKind::Let { names, init } => {
-                let mut members = vec![("names", self.yul_names(names))];
+                let binders = names
+                    .iter()
+                    .map(|name| o(vec![("yul", s(ident_text(db, name)))]))
+                    .collect();
+                let mut members = vec![("names", a(binders))];
                 if let Some(init) = init {
                     members.push(("init", self.yul_expr(init, functions)?));
                 }

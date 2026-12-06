@@ -323,6 +323,14 @@ impl<'a> DefinitionCheck<'a> {
         self.locals.check(self.name, "local");
     }
 
+    fn declare_local(&mut self, id: &Value) {
+        assert!(
+            self.locals.bound.insert(number(id)),
+            "{}: local {id} declared twice",
+            self.name
+        );
+    }
+
     fn proves(&self, evidence: &'a Value, expected: &Value) {
         let actual = self.evidence(evidence);
         assert!(
@@ -394,8 +402,12 @@ impl<'a> DefinitionCheck<'a> {
 
     fn walk(&mut self, node: &'a Value, mut assembly: Option<&mut Assembly<'a>>) {
         if let Some(list) = node.as_array() {
-            for item in list {
-                self.walk(item, assembly.as_deref_mut());
+            if let Some(assembly) = assembly {
+                self.yul_sequence(list, std::iter::empty(), assembly);
+            } else {
+                for item in list {
+                    self.walk(item, None);
+                }
             }
             return;
         }
@@ -426,11 +438,11 @@ impl<'a> DefinitionCheck<'a> {
                 return;
             }
             Some("let" | "var") if node.get("local").is_some() => {
-                self.locals.bound.insert(number(&node["local"]));
+                self.declare_local(&node["local"]);
             }
             Some("lambda") => {
                 for param in items(&node["params"]) {
-                    self.locals.bound.insert(number(&param["local"]));
+                    self.declare_local(&param["local"]);
                 }
                 for capture in node["captures"].as_array().into_iter().flatten() {
                     self.locals.used.insert(number(capture));
@@ -556,6 +568,12 @@ impl<'a> DefinitionCheck<'a> {
             _ => {}
         }
         if let Some(assembly) = assembly.as_deref_mut() {
+            if node["k"] == "function" {
+                assembly.functions.bound.insert(string(&node["name"]));
+                let params = items(&node["params"]).iter().chain(items(&node["rets"]));
+                self.yul_sequence(items(&node["body"]), params, assembly);
+                return;
+            }
             self.yul_names(node, assembly);
         }
         for child in object.values() {
@@ -563,16 +581,44 @@ impl<'a> DefinitionCheck<'a> {
         }
     }
 
+    fn yul_sequence(
+        &mut self,
+        list: &'a [Value],
+        params: impl Iterator<Item = &'a Value>,
+        assembly: &mut Assembly<'a>,
+    ) {
+        // Each statement list has its own scope. Function parameters and returns
+        // share their body's scope; sibling blocks can reuse a name.
+        let mut scope = BTreeSet::new();
+        let at = self.name;
+        let mut bind = |name| assert!(scope.insert(name), "{at}: Yul local {name} declared twice");
+        for param in params {
+            bind(string(param));
+        }
+        for item in list {
+            if item["k"] == "let" {
+                for target in items(&item["names"]) {
+                    assert!(
+                        target.as_object().is_some_and(|o| o.len() == 1)
+                            && target["yul"].is_string(),
+                        "{at}: Yul let target must declare a Yul local: {target}"
+                    );
+                    bind(string(&target["yul"]));
+                }
+            }
+            self.walk(item, Some(assembly));
+        }
+        assembly.locals.bound.extend(scope);
+    }
+
     fn yul_names(&mut self, node: &'a Value, assembly: &mut Assembly<'a>) {
         match node["k"].as_str() {
-            Some(kind @ ("let" | "assign")) => {
+            Some("assign") => {
                 for target in items(&node["names"]) {
                     if let Some(local) = target.get("local") {
                         self.locals.used.insert(number(local));
                     } else if let Some(index) = target.get("index") {
                         checked_index(index, self.params, "parameter", self.name);
-                    } else if kind == "let" {
-                        assembly.locals.bound.insert(string(&target["yul"]));
                     } else {
                         assembly.locals.used.insert(string(&target["yul"]));
                     }
@@ -580,12 +626,6 @@ impl<'a> DefinitionCheck<'a> {
             }
             Some("yul") => {
                 assembly.locals.used.insert(string(&node["yul"]));
-            }
-            Some("function") => {
-                assembly.functions.bound.insert(string(&node["name"]));
-                for name in items(&node["params"]).iter().chain(items(&node["rets"])) {
-                    assembly.locals.bound.insert(string(name));
-                }
             }
             Some("call") => {
                 if let Some(function) = node["name"].get("function") {

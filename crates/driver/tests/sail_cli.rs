@@ -44,6 +44,100 @@ fn minierc20_matches_golden_documents() {
 }
 
 #[test]
+fn constructor_argument_copy_keeps_assembly_bindings_distinct() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("main.sol");
+    fs::write(
+        &entry,
+        "pragma solcore;
+import * from std;
+import * from std.dispatch;
+contract C { constructor(x: word) {} }
+",
+    )
+    .unwrap();
+    let docs = emit_sail_documents(&entry);
+    let doc: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
+    let copy = doc["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["origin"]["generated"]["kind"] == "ContractConstructorCopyArguments")
+        .unwrap();
+    let body = copy["body"].as_array().unwrap();
+    let offset = &body[1];
+    assert_eq!(offset["k"], "let");
+    assert_eq!(offset["name"], "memoryDataOffset");
+    let id = offset["local"].as_u64().unwrap();
+    let offset_read = serde_json::json!({"k":"local","local":id,"name":"memoryDataOffset"});
+    let yul = |name: &str| serde_json::json!({"k":"yul","yul":name});
+
+    let assembly = &body[2]["body"];
+    for (i, name) in [(0, "programSize"), (1, "argSize"), (3, "payloadOffset")] {
+        assert_eq!(assembly[i]["k"], "let");
+        assert_eq!(assembly[i]["names"], serde_json::json!([{"yul":name}]));
+    }
+    assert_eq!(assembly[1]["init"]["args"][1], yul("programSize"));
+    assert_eq!(
+        assembly[2]["names"],
+        serde_json::json!([{"local":id,"name":"memoryDataOffset"}])
+    );
+    assert_eq!(assembly[3]["init"]["args"][0], offset_read);
+    assert_eq!(
+        assembly[4]["e"]["args"][1]["args"],
+        serde_json::json!([yul("payloadOffset"), yul("argSize")])
+    );
+    assert_eq!(
+        assembly[5]["e"]["args"],
+        serde_json::json!([offset_read, yul("argSize")])
+    );
+    assert_eq!(assembly[6]["e"]["name"]["opcode"], "codecopy");
+    assert_eq!(
+        assembly[6]["e"]["args"],
+        serde_json::json!([yul("payloadOffset"), yul("programSize"), yul("argSize")])
+    );
+}
+
+#[test]
+fn assembly_bindings_can_shadow_a_source_parameter_in_sibling_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("main.sol");
+    fs::write(
+        &entry,
+        "pragma solcore;
+function f(x: word) returns (word) {
+    assembly {
+        { let x := x  x := add(x, 1) }
+        { let x := x  x := add(x, 2) }
+        x := add(x, 3)
+    }
+    return x;
+}
+",
+    )
+    .unwrap();
+    let docs = emit_sail_documents(&entry);
+    check_sail_documents(&docs, None);
+    let doc: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
+    let assembly = &doc["functions"][0]["body"][0]["body"];
+    let param = serde_json::json!({"k":"param","index":0,"name":"x"});
+    for block in [&assembly[0]["body"], &assembly[1]["body"]] {
+        assert_eq!(block[0]["init"], param);
+        assert_eq!(block[0]["names"], serde_json::json!([{"yul":"x"}]));
+        assert_eq!(block[1]["names"], serde_json::json!([{"yul":"x"}]));
+        assert_eq!(
+            block[1]["value"]["args"][0],
+            serde_json::json!({"k":"yul","yul":"x"})
+        );
+    }
+    assert_eq!(
+        assembly[2]["names"],
+        serde_json::json!([{"index":0,"name":"x"}])
+    );
+    assert_eq!(assembly[2]["value"]["args"][0], param);
+}
+
+#[test]
 fn constructor_field_initializers_are_field_writes_in_declaration_scope() {
     let input = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/e2e/contract-field-initializer-constructor/main.sol");

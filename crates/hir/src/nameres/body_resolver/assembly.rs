@@ -88,6 +88,7 @@ impl<'db> BodyResolver<'db, '_> {
             && let Some(resolution) = self.lookup_local(text)
         {
             self.map.assembly.push(BodyAssemblyResolution {
+                name: *name.atom(),
                 span: name.span(self.db),
                 resolution,
             });
