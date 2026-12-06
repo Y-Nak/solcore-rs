@@ -566,6 +566,15 @@ pub enum TypeckDiagnostic {
         /// Function or body context.
         context: String,
     },
+    /// `SC0257`: an assignment whose root is a binding of `comptime` type.
+    ComptimeAssignment {
+        /// Source span for the assignment.
+        span: LabelSpan,
+        /// Source span for the binding's declaration.
+        declaration: LabelSpan,
+        /// Binding name.
+        name: String,
+    },
     /// `SC0302`: a match does not cover every possible scrutinee value.
     NonExhaustiveMatch {
         /// Source span for the match scrutinee.
@@ -1283,6 +1292,15 @@ impl TypeckDiagnostic {
             ))
             .with_code(DiagnosticCode::TYPECK_COMPTIME_RETURN_RUNTIME)
             .with_primary_label_span(span.clone(), Some("runtime return expression")),
+            TypeckDiagnostic::ComptimeAssignment {
+                span,
+                declaration,
+                name,
+            } => Diagnostic::error(format!("cannot assign to comptime binding `{name}`"))
+                .with_code(DiagnosticCode::TYPECK_COMPTIME_ASSIGNMENT)
+                .with_primary_label_span(span.clone(), Some("assigned here"))
+                .with_secondary_label_span(declaration.clone(), Some("declared comptime here"))
+                .with_help("bind the new value with a new `let` instead"),
             TypeckDiagnostic::NonExhaustiveMatch { span, missing } => {
                 Diagnostic::error("non-exhaustive pattern match")
                     .with_code(DiagnosticCode::TYPECK_NON_EXHAUSTIVE_MATCH)

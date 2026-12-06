@@ -13,6 +13,9 @@
 The parameter `comptime value: uint256` requires a value known while compiling.
 The result type `comptime<uint256>` also describes a compile-time value.
 A local declared with a `comptime<T>` type needs an initializer at its declaration, even if it is never read.
+Such a local, or a `comptime` parameter, cannot be assigned afterwards, nor can any of its fields, also from an `assembly` block: the compiler reports `SC0257` at the assignment.
+Bind a new value with a new `let` instead.
+A field of a compile-time struct value is itself known while compiling: for `p: comptime<P>`, `p.x` has the type `comptime<F>`, where `F` is the type of the field `x`.
 Here `uint256(21)` is known, so the compiler evaluates `21 + 21`.
 The `return result` in `answer()` uses the resulting `42` as an ordinary `uint256` return value.
 

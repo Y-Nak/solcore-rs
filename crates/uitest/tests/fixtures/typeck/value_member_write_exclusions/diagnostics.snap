@@ -3,72 +3,30 @@ source: crates/test-utils/src/lib.rs
 expression: rendered
 input_file: crates/uitest/tests/fixtures/typeck/value_member_write_exclusions/main.sol
 ---
-error[SC0201]: type mismatch: expected struct field of a contract storage variable, found non-storage struct field assignment
+error[SC0257]: cannot assign to comptime binding `p`
   --> /main/main.sol:16:5
    |
+14 | function staged() returns (word) {
 15 |     let p: comptime<P> = P(1);
+   |         - declared comptime here
 16 |     p.x = 1;
-   |     ^^^ expression has mismatched type
+   |     ^^^^^^^^ assigned here
 17 |     return p.x;
    |
-   = note: expected type: struct field of a contract storage variable
-   = note: found type: non-storage struct field assignment
+   = help: bind the new value with a new `let` instead
 ---
 
-error[SC0205]: cannot resolve field `x`
-  --> /main/main.sol:16:7
-   |
-15 |     let p: comptime<P> = P(1);
-16 |     p.x = 1;
-   |       ^ unknown field
-17 |     return p.x;
-   |
-   = help: check that the receiver has this field or constructor path
----
-
-error[SC0205]: cannot resolve field `x`
-  --> /main/main.sol:17:14
-   |
-16 |     p.x = 1;
-17 |     return p.x;
-   |              ^ unknown field
-18 | }
-   |
-   = help: check that the receiver has this field or constructor path
----
-
-error[SC0201]: type mismatch: expected struct field of a contract storage variable, found non-storage struct field assignment
+error[SC0257]: cannot assign to comptime binding `p`
   --> /main/main.sol:20:5
    |
+18 | }
 19 | function stagedParam(comptime p: P) returns (word) {
+   |                               - declared comptime here
 20 |     p.x = 1;
-   |     ^^^ expression has mismatched type
+   |     ^^^^^^^^ assigned here
 21 |     return p.x;
    |
-   = note: expected type: struct field of a contract storage variable
-   = note: found type: non-storage struct field assignment
----
-
-error[SC0205]: cannot resolve field `x`
-  --> /main/main.sol:20:7
-   |
-19 | function stagedParam(comptime p: P) returns (word) {
-20 |     p.x = 1;
-   |       ^ unknown field
-21 |     return p.x;
-   |
-   = help: check that the receiver has this field or constructor path
----
-
-error[SC0205]: cannot resolve field `x`
-  --> /main/main.sol:21:14
-   |
-20 |     p.x = 1;
-21 |     return p.x;
-   |              ^ unknown field
-22 | }
-   |
-   = help: check that the receiver has this field or constructor path
+   = help: bind the new value with a new `let` instead
 ---
 
 error[SC0201]: type mismatch: expected struct field of a contract storage variable, found non-storage struct field assignment
