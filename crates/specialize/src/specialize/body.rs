@@ -3656,7 +3656,7 @@ fn ty_is_storage_ref<'db>(db: &'db dyn Db, ty: Ty<'db>) -> bool {
     )
 }
 
-fn ty_is_memory_dyn_array<'db>(db: &'db dyn Db, ty: Ty<'db>) -> bool {
+pub(super) fn ty_is_memory_dyn_array<'db>(db: &'db dyn Db, ty: Ty<'db>) -> bool {
     let TyKind::Named {
         ctor: TyCtor::User(memory),
         args: memory_args,
@@ -3677,7 +3677,7 @@ fn ty_is_memory_dyn_array<'db>(db: &'db dyn Db, ty: Ty<'db>) -> bool {
 }
 
 /// Whether `memory<DynArray<memory<_>>>`: the elements are memory pointers.
-fn memory_dyn_array_elem_is_memory<'db>(db: &'db dyn Db, ty: Ty<'db>) -> bool {
+pub(super) fn memory_dyn_array_elem_is_memory<'db>(db: &'db dyn Db, ty: Ty<'db>) -> bool {
     let TyKind::Named { args, .. } = ty.kind(db) else {
         return false;
     };
@@ -3699,7 +3699,7 @@ fn memory_dyn_array_elem_is_memory<'db>(db: &'db dyn Db, ty: Ty<'db>) -> bool {
     )
 }
 
-fn ty_is_calldata_array<'db>(db: &'db dyn Db, ty: Ty<'db>) -> bool {
+pub(super) fn ty_is_calldata_array<'db>(db: &'db dyn Db, ty: Ty<'db>) -> bool {
     let TyKind::Named {
         ctor: TyCtor::User(calldata),
         args: calldata_args,

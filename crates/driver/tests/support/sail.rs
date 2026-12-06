@@ -108,10 +108,34 @@ pub fn check_sail_documents(docs: &BTreeMap<String, Value>) {
                 );
             }
         }
+        // The CLI also accepts std/std.sol itself as the application entry.
+        // Authenticate that second spelling against the actual std source and
+        // declaration before accepting any of its intrinsic tags.
+        let std_doc = docs.get("std");
+        let std_source = std_doc.and_then(|std| {
+            items(&std["sources"])
+                .iter()
+                .find(|src| src["path"] == "std.sol")
+        });
+        let root_as_entry =
+            library != "std" && std_source.is_some_and(|src| items(&doc["sources"]).contains(src));
+        let entry_prefix = format!("{library}:std.");
         for function in items(&doc["functions"]) {
             let name = string(&function["name"]);
-            let intrinsic = name
-                .strip_prefix("std:std.")
+            let canonical = name.strip_prefix("std:std.");
+            let entry = name.strip_prefix(&entry_prefix).filter(|short| {
+                root_as_entry
+                    && function["intrinsic"].as_str() == Some(*short)
+                    && std_doc.is_some_and(|std| {
+                        items(&std["functions"]).iter().any(|f| {
+                            f["intrinsic"].as_str() == Some(*short)
+                                && f["name"].as_str().and_then(|n| n.strip_prefix("std:std."))
+                                    == Some(*short)
+                        })
+                    })
+            });
+            let intrinsic = canonical
+                .or(entry)
                 .filter(|name| specialize::MonoIntrinsic::from_std_name(name).is_some());
             assert_eq!(function.get("intrinsic").map(string), intrinsic, "{name}");
             assert!(
@@ -162,6 +186,7 @@ fn check_hash(library: &str, doc: &Value) {
 
 type Index<'a> = BTreeMap<&'a str, &'a Value>;
 
+#[derive(Default)]
 struct Definitions<'a> {
     adts: Index<'a>,
     traits: Index<'a>,
@@ -290,7 +315,7 @@ impl<T: Ord + std::fmt::Debug> Names<T> {
 
 #[derive(Default)]
 struct Assembly<'a> {
-    locals: Names<&'a str>,
+    locals: Vec<&'a str>,
     functions: Names<&'a str>,
 }
 
@@ -403,7 +428,9 @@ impl<'a> DefinitionCheck<'a> {
     fn walk(&mut self, node: &'a Value, mut assembly: Option<&mut Assembly<'a>>) {
         if let Some(list) = node.as_array() {
             if let Some(assembly) = assembly {
-                self.yul_sequence(list, std::iter::empty(), assembly);
+                let outer = assembly.locals.len();
+                self.yul_sequence(list, assembly);
+                assembly.locals.truncate(outer);
             } else {
                 for item in list {
                     self.walk(item, None);
@@ -433,7 +460,6 @@ impl<'a> DefinitionCheck<'a> {
             Some("assembly") => {
                 let mut names = Assembly::default();
                 self.walk(&node["body"], Some(&mut names));
-                names.locals.check(self.name, "Yul local");
                 names.functions.check(self.name, "Yul function");
                 return;
             }
@@ -571,7 +597,28 @@ impl<'a> DefinitionCheck<'a> {
             if node["k"] == "function" {
                 assembly.functions.bound.insert(string(&node["name"]));
                 let params = items(&node["params"]).iter().chain(items(&node["rets"]));
-                self.yul_sequence(items(&node["body"]), params, assembly);
+                let outer = std::mem::take(&mut assembly.locals);
+                let mut signature = BTreeSet::new();
+                for param in params {
+                    let name = string(param);
+                    assert!(
+                        signature.insert(name),
+                        "{}: repeated Yul function parameter or result {name}",
+                        self.name
+                    );
+                    assembly.locals.push(name);
+                }
+                self.yul_sequence(items(&node["body"]), assembly);
+                assembly.locals = outer;
+                return;
+            }
+            if node["k"] == "for" {
+                let outer = assembly.locals.len();
+                self.yul_sequence(items(&node["init"]), assembly);
+                for key in ["cond", "body", "post"] {
+                    self.walk(&node[key], Some(assembly));
+                }
+                assembly.locals.truncate(outer);
                 return;
             }
             self.yul_names(node, assembly);
@@ -581,37 +628,41 @@ impl<'a> DefinitionCheck<'a> {
         }
     }
 
-    fn yul_sequence(
-        &mut self,
-        list: &'a [Value],
-        params: impl Iterator<Item = &'a Value>,
-        assembly: &mut Assembly<'a>,
-    ) {
-        // Each statement list has its own scope. Function parameters and returns
-        // share their body's scope; sibling blocks can reuse a name.
-        let mut scope = BTreeSet::new();
-        let at = self.name;
-        let mut bind = |name| assert!(scope.insert(name), "{at}: Yul local {name} declared twice");
-        for param in params {
-            bind(string(param));
-        }
+    fn yul_sequence(&mut self, list: &'a [Value], assembly: &mut Assembly<'a>) {
         for item in list {
             if item["k"] == "let" {
+                // The initializer sees the previous binding, even on a same-block rebind.
+                self.walk(&item["init"], Some(assembly));
+                let mut distinct = BTreeSet::new();
                 for target in items(&item["names"]) {
                     assert!(
                         target.as_object().is_some_and(|o| o.len() == 1)
                             && target["yul"].is_string(),
-                        "{at}: Yul let target must declare a Yul local: {target}"
+                        "{}: Yul let target must declare a Yul local: {target}",
+                        self.name
                     );
-                    bind(string(&target["yul"]));
+                    let name = string(&target["yul"]);
+                    assert!(
+                        distinct.insert(name),
+                        "{}: repeated Yul let target {name}",
+                        self.name
+                    );
+                    assembly.locals.push(name);
                 }
+            } else {
+                self.walk(item, Some(assembly));
             }
-            self.walk(item, Some(assembly));
         }
-        assembly.locals.bound.extend(scope);
     }
 
     fn yul_names(&mut self, node: &'a Value, assembly: &mut Assembly<'a>) {
+        let check = |name| {
+            assert!(
+                assembly.locals.iter().rev().any(|&visible| visible == name),
+                "{}: Yul local {name} has no visible binder",
+                self.name
+            );
+        };
         match node["k"].as_str() {
             Some("assign") => {
                 for target in items(&node["names"]) {
@@ -620,12 +671,12 @@ impl<'a> DefinitionCheck<'a> {
                     } else if let Some(index) = target.get("index") {
                         checked_index(index, self.params, "parameter", self.name);
                     } else {
-                        assembly.locals.used.insert(string(&target["yul"]));
+                        check(string(&target["yul"]));
                     }
                 }
             }
             Some("yul") => {
-                assembly.locals.used.insert(string(&node["yul"]));
+                check(string(&node["yul"]));
             }
             Some("call") => {
                 if let Some(function) = node["name"].get("function") {
@@ -635,4 +686,31 @@ impl<'a> DefinitionCheck<'a> {
             _ => {}
         }
     }
+}
+
+#[test]
+#[should_panic(expected = "Yul local x has no visible binder")]
+fn a_yul_let_cannot_read_itself_in_its_initializer() {
+    let defs = Definitions::default();
+    let definition = serde_json::json!({
+        "name":"test.f",
+        "body":[{"k":"assembly","body":[
+            {"k":"let","names":[{"yul":"x"}],"init":{"k":"yul","yul":"x"}}
+        ]}]
+    });
+    DefinitionCheck::new(&defs, &definition, 0).check(&definition);
+}
+
+#[test]
+#[should_panic(expected = "Yul local x has no visible binder")]
+fn a_yul_block_does_not_export_its_locals() {
+    let defs = Definitions::default();
+    let definition = serde_json::json!({
+        "name":"test.f",
+        "body":[{"k":"assembly","body":[
+            {"k":"block","body":[{"k":"let","names":[{"yul":"x"}],"init":{"k":"lit","int":"1"}}]},
+            {"k":"expr","e":{"k":"yul","yul":"x"}}
+        ]}]
+    });
+    DefinitionCheck::new(&defs, &definition, 0).check(&definition);
 }

@@ -34,6 +34,13 @@ fn only_the_current_flag_emits_sail_documents() {
 }
 
 #[test]
+fn the_std_root_as_an_entry_retains_its_intrinsics() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std/std.sol");
+    let docs = emit_sail_documents(&path);
+    check_sail_documents(&docs, None);
+}
+
+#[test]
 fn ownable_matches_golden_documents() {
     check_golden_documents("ownable");
 }
@@ -135,6 +142,146 @@ function f(x: word) returns (word) {
         serde_json::json!([{"index":0,"name":"x"}])
     );
     assert_eq!(assembly[2]["value"]["args"][0], param);
+}
+
+#[test]
+fn same_block_yul_rebinding_is_visible_after_the_initializer() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../wasm/tests/fixtures/execution/yul_same_block_rebinding/main.sol");
+    let docs = emit_sail_documents(&input);
+    check_sail_documents(&docs, None);
+    let doc: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
+    let assembly = &doc["functions"][0]["body"][1]["body"];
+    let name = serde_json::json!([{"yul": "x"}]);
+    assert_eq!(assembly[0]["names"], name);
+    assert_eq!(assembly[1]["names"], name);
+    assert_eq!(
+        assembly[2]["value"],
+        serde_json::json!({"k":"yul","yul":"x"})
+    );
+}
+
+#[test]
+fn resolved_bodies_retain_the_selected_calls_and_single_evaluation() {
+    let input =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/e2e/sail-resolved-bodies/main.sol");
+    let docs = emit_sail_documents(&input);
+    check_sail_documents(&docs, None);
+    let doc: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
+    let functions = doc["functions"].as_array().unwrap();
+    for f in functions {
+        assert!(f["body"].is_array(), "{}: {}", f["name"], f["refused"]);
+    }
+    let body = |suffix: &str| {
+        &functions
+            .iter()
+            .find(|f| f["name"] == format!("main:main.{suffix}"))
+            .unwrap()["body"]
+    };
+    let closure = &body("captured")[0];
+    assert_eq!(
+        closure["ty"],
+        serde_json::json!({"fn":{"params":[],"ret":{"builtin":"word"}}})
+    );
+    assert_eq!(closure["init"]["k"], "lambda");
+    assert_eq!(closure["ty"], closure["init"]["ty"]);
+    assert_eq!(closure["init"]["body"][0]["value"]["name"], "x");
+    assert_eq!(
+        body("aliased")[0]["ty"],
+        serde_json::json!({"builtin":"word"})
+    );
+    assert_eq!(body("minimum")[0]["value"]["int"], "-128");
+
+    let block = &body("bump")[0]["body"];
+    assert_eq!(block[1]["init"]["callee"]["name"], "main:main.next");
+    let call = &block[2]["e"];
+    assert_eq!(call["callee"]["name"], "std:std.assignRef");
+    assert_eq!(call["args"][0]["callee"]["name"], "std:std.lidx");
+    let read = &call["args"][1]["means"]["args"][0];
+    assert_eq!(read["callee"]["name"], "std:std.ridx");
+    assert_eq!(read["args"], call["args"][0]["args"]);
+    assert_eq!(read["args"][1]["local"], block[1]["local"]);
+    assert_eq!(
+        body("bump").to_string().matches("main:main.next").count(),
+        1
+    );
+
+    let block = &body("increment")[0]["body"];
+    assert_eq!(block[0]["init"]["callee"]["name"], "std:std.lidx");
+    let store = &block[1]["e"];
+    assert_eq!(store["callee"]["name"], "std:std.assignRef");
+    let load = &store["args"][1]["means"]["args"][0];
+    assert_eq!(load["callee"]["method"], "load");
+    assert_eq!(load["args"][0], store["args"][0]);
+    assert_eq!(body("length")[0]["value"]["callee"]["method"], "length");
+    assert_eq!(body("Written.setCell")[0]["e"]["callee"]["method"], "write");
+    assert_eq!(
+        body("impl#Child<Table>.callParent")[0]["value"]["callee"]["evidence"],
+        serde_json::json!({"super":{"of":{"impl":"main:main.impl#Child<Table>","tyArgs":[],"sub":[]},"index":0}})
+    );
+}
+
+#[test]
+fn field_ordinals_and_phantom_contract_arguments_have_existing_sail_forms() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/e2e");
+    let docs = emit_sail_documents(&root.join("sail-legacy-slot/main.sol"));
+    check_sail_documents(&docs, None);
+    let doc: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
+    let functions = doc["functions"].as_array().unwrap();
+    let function = |name: &str| {
+        functions
+            .iter()
+            .find(|f| f["name"] == format!("main:main.Bare.{name}"))
+            .unwrap()
+    };
+    assert_eq!(function("x.ref")["body"][0]["value"]["int"], "1");
+    assert_eq!(
+        function("x.load")["body"][1]["body"][0]["value"]["name"]["opcode"],
+        "sload"
+    );
+    assert_eq!(
+        function("x.store")["body"][0]["body"][0]["e"]["name"]["opcode"],
+        "sstore"
+    );
+    let unwrap = &function("box.store")["body"][0]["init"];
+    assert_eq!(unwrap["k"], "project");
+    assert_eq!(unwrap["ty"], serde_json::json!({"builtin":"word"}));
+    let wrap = &function("box.load")["body"][2]["value"];
+    assert_eq!(wrap["callee"]["k"], "ctor");
+    assert_eq!(wrap["args"][0]["ty"], serde_json::json!({"builtin":"word"}));
+    assert_eq!(
+        function("constructor")["body"][0]["means"][0]["e"]["callee"]["name"],
+        "main:main.Bare.x.store"
+    );
+    assert!(functions.iter().all(|f| f["body"].is_array()));
+    assert!(
+        functions
+            .iter()
+            .all(|f| f["name"] != "main:main.Bare.first.load")
+    );
+
+    let docs = emit_sail_documents(&root.join("sail-phantom-contract/main.sol"));
+    check_sail_documents(&docs, None);
+    let doc: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
+    assert_eq!(doc["contracts"][0]["fields"], serde_json::json!([]));
+    let functions = doc["functions"].as_array().unwrap();
+    assert!(functions.iter().all(|f| f["body"].is_array()));
+    let deploy = functions
+        .iter()
+        .find(|f| f["origin"]["generated"]["kind"] == "ContractDeploymentMain")
+        .unwrap();
+    let call = &deploy["body"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "conargs")
+        .unwrap()["init"]["callee"];
+    assert_eq!(call["tyArgs"], serde_json::json!([{"var":0}]));
+    let label = &functions[0]["body"][0]["arms"][0]["pats"][0];
+    assert_eq!(
+        label,
+        &serde_json::json!({"k":"lit","int":"1","ty":{"builtin":"word"}})
+    );
 }
 
 #[test]
@@ -471,10 +618,9 @@ impl<t> Both<t, t> where t: Parent {}
     assert_eq!(project["k"], "project");
     assert_eq!(project["field"], 1);
     assert_eq!(project["ty"], serde_json::json!({"var": 0}));
-    assert_eq!(
-        function("main:main.materialize")["refused"],
-        "a string made by a call and then converted"
-    );
+    let converted = &function("main:main.materialize")["body"][0]["value"];
+    assert_eq!(converted["callee"]["name"], "Str.fromString");
+    assert_eq!(converted["args"][0]["callee"]["name"], "std:std.concatLit");
     assert_eq!(
         main["impls"][0]["supers"],
         serde_json::json!([{"given": 0}, {"given": 0}])

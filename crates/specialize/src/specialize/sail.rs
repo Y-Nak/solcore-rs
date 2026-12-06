@@ -13,7 +13,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
+mod collections;
 mod generic;
+mod legacy_storage;
+mod struct_fields;
 
 use hir::{
     anchor::DefKind,
@@ -306,6 +309,11 @@ struct Writer<'db> {
     driver: Driver<'db>,
     /// The definitions made before type checking, each with its contract.
     generated: FxHashMap<DefId<'db>, (GeneratedOriginKind, DefId<'db>)>,
+    legacy_storage: bool,
+    /// Only accessors called by successfully written bodies of this module.
+    accessors: BTreeMap<String, SailJson>,
+    /// Callable signatures inferred for the body currently being written.
+    closure_tys: FxHashMap<DefId<'db>, Ty<'db>>,
     /// The libraries named while the current document is written.
     used: RefCell<BTreeSet<String>>,
 }
@@ -320,9 +328,24 @@ impl<'db> Writer<'db> {
                 generated.insert(origin.def, (origin.kind, origin.contract));
             }
         }
+        let legacy_storage = !driver.adts.keys().any(|def| {
+            ["Proxy", "storage"]
+                .iter()
+                .any(|name| is_canonical_std_def_named(db, *def, name))
+        }) && !driver.classes.keys().any(|def| {
+            ["StorageSize", "CanStore", "Assign"]
+                .iter()
+                .any(|name| is_canonical_std_def_named(db, *def, name))
+        }) && !driver
+            .functions
+            .keys()
+            .any(|def| is_canonical_std_def_named(db, *def, "storeArrayLit"));
         Self {
             driver,
             generated,
+            legacy_storage,
+            accessors: BTreeMap::new(),
+            closure_tys: FxHashMap::default(),
             used: RefCell::new(BTreeSet::new()),
         }
     }
@@ -346,6 +369,10 @@ impl<'db> Writer<'db> {
             self.item(module, item, sections);
         }
         self.generic_instances(module, sections);
+        sections.written += self.accessors.len();
+        sections
+            .functions
+            .extend(std::mem::take(&mut self.accessors).into_values());
     }
 
     fn db(&self) -> &'db dyn Db {
@@ -465,7 +492,19 @@ impl<'db> Writer<'db> {
     }
 
     fn ty(&self, ty: Ty<'db>) -> R<SailJson> {
+        self.ty_in(ty, &[])
+    }
+
+    fn ty_in(&self, ty: Ty<'db>, closures: &[DefId<'db>]) -> R<SailJson> {
         let db = self.db();
+        let nested = |ty| self.ty_in(ty, closures);
+        let list = |tys: &[Ty<'db>]| {
+            tys.iter()
+                .copied()
+                .map(nested)
+                .collect::<R<Vec<_>>>()
+                .map(a)
+        };
         let builtin = |name: &str| Ok(o(vec![("builtin", s(name))]));
         match ty.kind(db) {
             TyKind::Error => refuse("a type that is an error"),
@@ -477,12 +516,20 @@ impl<'db> Writer<'db> {
                 TyCtor::Builtin(BuiltinTyCtor::Bool) => builtin("bool"),
                 TyCtor::Builtin(BuiltinTyCtor::String) => builtin("string"),
                 TyCtor::Builtin(BuiltinTyCtor::Integer) => builtin("integer"),
-                TyCtor::Builtin(BuiltinTyCtor::Pair) => Ok(o(vec![("pair", self.tys(args)?)])),
-                TyCtor::Builtin(BuiltinTyCtor::Sum) => Ok(o(vec![("sum", self.tys(args)?)])),
+                TyCtor::Builtin(BuiltinTyCtor::Pair) => Ok(o(vec![("pair", list(args)?)])),
+                TyCtor::Builtin(BuiltinTyCtor::Sum) => Ok(o(vec![("sum", list(args)?)])),
+                TyCtor::User(user) if let Some(signature) = self.closure_tys.get(&user.def) => {
+                    if closures.contains(&user.def) {
+                        return refuse("a recursive callable signature");
+                    }
+                    let mut path = closures.to_vec();
+                    path.push(user.def);
+                    self.ty_in(*signature, &path)
+                }
                 TyCtor::User(user) => match user.kind {
                     UserTyCtorKind::Adt => Ok(o(vec![
                         ("adt", s(self.def_name(user.def))),
-                        ("args", self.tys(args)?),
+                        ("args", list(args)?),
                     ])),
                     UserTyCtorKind::Alias => {
                         // Inferred signatures are normalized, but an explicit proxy or
@@ -501,30 +548,27 @@ impl<'db> Writer<'db> {
                         if !expanded.errors.is_empty() || expanded.value == ty {
                             return refuse("a type alias could not be expanded");
                         }
-                        self.ty(expanded.value)
+                        nested(expanded.value)
                     }
                     UserTyCtorKind::Contract => Ok(o(vec![
                         ("contract", s(self.def_name(user.def))),
-                        ("args", self.tys(args)?),
+                        ("args", list(args)?),
                     ])),
                 },
             },
             TyKind::Function { params, ret } => Ok(o(vec![(
                 "fn",
-                o(vec![("params", self.tys(params)?), ("ret", self.ty(*ret)?)]),
+                o(vec![("params", list(params)?), ("ret", nested(*ret)?)]),
             )])),
             TyKind::Tuple(elems) => match elems.split_first() {
                 None => builtin("unit"),
-                Some((head, [])) => self.ty(*head),
+                Some((head, [])) => nested(*head),
                 Some((head, tail)) => Ok(o(vec![(
                     "pair",
-                    a(vec![
-                        self.ty(*head)?,
-                        self.ty(Ty::tuple(db, tail.to_vec()))?,
-                    ]),
+                    a(vec![nested(*head)?, nested(Ty::tuple(db, tail.to_vec()))?]),
                 )])),
             },
-            TyKind::Comptime(inner) => Ok(o(vec![("comptime", self.ty(*inner)?)])),
+            TyKind::Comptime(inner) => Ok(o(vec![("comptime", nested(*inner)?)])),
         }
     }
 
@@ -854,7 +898,17 @@ impl<'db> Writer<'db> {
     fn solve(&self, env: hir_ty::TraitEnvId<'db>, pred: Pred<'db>) -> R<LogicalEvidence<'db>> {
         let db = self.db();
         if !pred_is_closed(db, pred) {
-            return refuse("a place in storage at a type with parameters");
+            let report = hir_ty::solve_report(db, env, canonical_goal(db, pred));
+            if !report.exhausted
+                && report.undecided_default.is_none()
+                && let Solution::Unique { subst, evidence } = report.solution
+                && hir_ty::solver::solver_answer_is_closed_over_goal(
+                    db, pred, env, &subst, &evidence,
+                )
+            {
+                return Ok(evidence);
+            }
+            return refuse("no uniform evidence for a generic collection or storage operation");
         }
         match solve(db, env, canonical_goal(db, pred)) {
             Solution::Unique { evidence, .. } => Ok(evidence),
@@ -910,23 +964,28 @@ impl<'db> Writer<'db> {
 
     fn field_tys(&self, module: Module<'db>, contract: ContractDef<'db>) -> R<Vec<Ty<'db>>> {
         let db = self.db();
-        if !contract.ty_param_elems(db).is_empty() {
-            return refuse("a field of a contract with type parameters");
+        if contract.fields(db).is_empty() {
+            return Ok(vec![]);
         }
+        let vars = type_var_bindings(contract.def_id_value(db), contract.ty_param_elems(db));
         let Some(resolution) = self.driver.try_module_resolution(module) else {
             return refuse("a module without name resolution");
         };
         let lowerer = TypeLowering::from_item_resolutions(
             db,
             &resolution.item_resolutions,
-            BinderEnv::from_type_vars(&[]),
+            BinderEnv::from_type_vars(&vars),
         );
         let mut normalizer = AliasNormalizer::new(db, module, &resolution.item_resolutions);
-        Ok(contract
+        let fields: Vec<_> = contract
             .fields(db)
             .iter()
             .map(|field| normalizer.normalize_ty(lowerer.lower_field(field).ty))
-            .collect())
+            .collect();
+        if !vars.is_empty() && fields.iter().any(|&ty| !ty_is_closed(db, ty)) {
+            return refuse("a field of a contract with type parameters");
+        }
+        Ok(fields)
     }
 
     fn field_ref_name(&self, contract: ContractDef<'db>, index: usize) -> String {
@@ -947,13 +1006,26 @@ impl<'db> Writer<'db> {
         tys: &[Ty<'db>],
         index: usize,
     ) -> R<(SailJson, SailJson)> {
+        let (place, ty) = self.storage_place(module, &tys[..index], tys[index])?;
+        Ok((
+            self.ty(ty)?,
+            a(vec![node("return", vec![("value", place)])]),
+        ))
+    }
+
+    fn storage_place(
+        &self,
+        module: Module<'db>,
+        prefix: &[Ty<'db>],
+        field: Ty<'db>,
+    ) -> R<(SailJson, Ty<'db>)> {
         let db = self.db();
         let word = Ty::word(db);
-        let offset_ty = tys[..index].iter().rev().fold(Ty::unit(db), |tail, head| {
+        let offset_ty = prefix.iter().rev().fold(Ty::unit(db), |tail, head| {
             Ty::named(db, TyCtor::Builtin(BuiltinTyCtor::Pair), vec![*head, tail])
         });
         let (proxy, proxy_ty) = self.std_adt_ty("Proxy", vec![offset_ty])?;
-        let (storage, storage_ty) = self.std_adt_ty("storage", vec![tys[index]])?;
+        let (storage, storage_ty) = self.std_adt_ty("storage", vec![field])?;
         let size_ty = Ty::function(db, vec![proxy_ty], word);
         let class = self.std_class("StorageSize")?;
         let Some(env) = self.driver.try_module_trait_env(module) else {
@@ -963,6 +1035,7 @@ impl<'db> Writer<'db> {
         let closed = BodyEvidence {
             w: self,
             givens: &[],
+            instance: None,
         };
         let size = node(
             "call",
@@ -1002,10 +1075,7 @@ impl<'db> Writer<'db> {
                 ("ty", self.ty(storage_ty)?),
             ],
         );
-        Ok((
-            self.ty(storage_ty)?,
-            a(vec![node("return", vec![("value", place)])]),
-        ))
+        Ok((place, storage_ty))
     }
 
     fn ctor_node(&self, adt: DefId<'db>, index: usize, ty: SailJson) -> SailJson {
@@ -1060,7 +1130,12 @@ impl<'db> Writer<'db> {
                         ("preds", a(vec![])),
                         ("params", a(vec![])),
                     ];
-                    match self.field_ref_body(module, &tys, index) {
+                    let body = if self.legacy_storage {
+                        self.legacy_field_ref(index)
+                    } else {
+                        self.field_ref_body(module, &tys, index)
+                    };
+                    match body {
                         Ok((ret, body)) => {
                             function.push(("ret", ret));
                             function.push(("body", body));
@@ -1147,6 +1222,7 @@ impl<'db> Writer<'db> {
         let writer = BodyEvidence {
             w: self,
             givens: &info.preds,
+            instance: None,
         };
         let mut supers = Vec::new();
         for goal in goals {
@@ -1342,10 +1418,11 @@ impl<'db> Writer<'db> {
         else {
             return refuse("a body without an inference result");
         };
-        let index = BodyIndex::new(db, &result, &body_map);
+        let mut index = BodyIndex::new(db, &result, &body_map);
         let Some(module_env) = self.driver.try_module_trait_env(info.module) else {
             return refuse("a module without a trait environment");
         };
+        self.closure_tys = std::mem::take(&mut index.closure_tys);
         let env = trait_env_with_givens(db, module_env, self.driver.function_givens(info, lowered));
         let assembly = body_map
             .assembly
@@ -1364,6 +1441,8 @@ impl<'db> Writer<'db> {
             assembly,
             locals: FxHashMap::default(),
             places: Vec::new(),
+            compound_reads: FxHashMap::default(),
+            accessors: BTreeMap::new(),
         };
         let prefix = body.field_initializer_count(db);
         let stmts = body
@@ -1371,8 +1450,12 @@ impl<'db> Writer<'db> {
             .iter()
             .enumerate()
             .map(|(index, &stmt)| writer.stmt(body, stmt, index < prefix))
-            .collect::<R<Vec<_>>>()?;
-        Ok(a(stmts))
+            .collect::<R<Vec<_>>>();
+        if stmts.is_ok() {
+            self.accessors.extend(writer.accessors);
+        }
+        self.closure_tys.clear();
+        stmts.map(a)
     }
 }
 
@@ -1384,6 +1467,9 @@ enum LocalKey<'db> {
     Param(FuncBody<'db>, u32),
     /// The place an assignment to an index writes to, kept for the statement.
     Place(FuncBody<'db>, Id<Expr<'db>>),
+    SavedBase(FuncBody<'db>, Id<Expr<'db>>),
+    SavedValue(FuncBody<'db>, Id<Expr<'db>>),
+    IndexKey(FuncBody<'db>, Id<Expr<'db>>),
 }
 
 struct BodyWriter<'a, 'db> {
@@ -1402,6 +1488,9 @@ struct BodyWriter<'a, 'db> {
     /// The places kept by the assignments being written: the target's span,
     /// the place's type and the local that holds it.
     places: Vec<(Span<'db>, Ty<'db>, SailJson)>,
+    /// The parser's copy of a compound assignment target reads the saved operands.
+    compound_reads: FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), SailJson>,
+    accessors: BTreeMap<String, SailJson>,
 }
 
 fn node(kind: &str, members: Vec<(&str, SailJson)>) -> SailJson {
@@ -1497,6 +1586,7 @@ fn decimal(text: &str) -> R<String> {
 struct BodyEvidence<'a, 'db> {
     w: &'a Writer<'db>,
     givens: &'a [Pred<'db>],
+    instance: Option<DefId<'db>>,
 }
 
 impl<'a, 'db> BodyEvidence<'a, 'db> {
@@ -1547,6 +1637,47 @@ impl<'a, 'db> BodyEvidence<'a, 'db> {
         }
     }
 
+    /// An impl method implicitly receives the superclasses of its own impl.
+    /// The declaration already records their dictionaries in slot order.
+    fn instance_assumption(&self, pred: Pred<'db>) -> R<SailJson> {
+        let def = self
+            .instance
+            .ok_or("evidence that is an assumption from the impl's head")?;
+        let db = self.db();
+        let info = &self.w.driver.instances[&def];
+        let args = (0..info.instance.type_var_elems(db).len())
+            .map(|i| Ty::bound(db, i as u32))
+            .collect::<Vec<_>>();
+        let instance = o(vec![
+            ("impl", s(self.w.def_name(def))),
+            ("tyArgs", self.w.tys(&args)?),
+            (
+                "sub",
+                a((0..info.preds.len())
+                    .map(|i| o(vec![("given", n(i))]))
+                    .collect()),
+            ),
+        ]);
+        if pred == info.head {
+            return Ok(instance);
+        }
+        let supers = hir_ty::solver::declared_superclass_predicates(db, info.head)
+            .ok_or("a superclass without its trait declaration")?;
+        let slot = supers
+            .iter()
+            .position(|p| *p == pred)
+            .or_else(|| {
+                supers
+                    .iter()
+                    .position(|p| preds_equal_up_to_comptime(db, *p, pred))
+            })
+            .ok_or("a dictionary outside the impl's assumptions")?;
+        Ok(o(vec![(
+            "super",
+            o(vec![("of", instance), ("index", n(slot))]),
+        )]))
+    }
+
     fn evidence(&self, evidence: &LogicalEvidence<'db>) -> R<SailJson> {
         let db = self.db();
         match evidence {
@@ -1568,7 +1699,7 @@ impl<'a, 'db> BodyEvidence<'a, 'db> {
                         class: ClassId::Builtin(_),
                         ..
                     } => Ok(o(vec![("builtin", self.w.pred(*pred)?)])),
-                    _ => refuse("evidence that is an assumption from the impl's head"),
+                    _ => self.instance_assumption(*pred),
                 }
             }
             LogicalEvidence::Superclass { pred, child, .. } => Ok(o(vec![(
@@ -1634,10 +1765,23 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         }
     }
 
+    // Annotated locals can retain aliases inside memory or storage. Select the
+    // collection operation and instantiate its helper at the expanded type.
+    fn collection_ty(&self, ty: Ty<'db>) -> Ty<'db> {
+        let module = self.info.module;
+        self.w.driver.try_module_resolution(module).map_or(ty, |r| {
+            AliasNormalizer::new(self.db(), module, &r.item_resolutions).normalize_ty(ty)
+        })
+    }
+
     fn evidence(&self, evidence: &LogicalEvidence<'db>) -> R<SailJson> {
         BodyEvidence {
             w: self.w,
             givens: &self.givens,
+            instance: match self.info.kind {
+                FunctionInfoKind::InstanceMethod { instance, .. } => Some(instance),
+                _ => None,
+            },
         }
         .evidence(evidence)
     }
@@ -1729,12 +1873,24 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                 .type_args
                 .as_slice()
         };
+        // A generated constructor call can leave an inherited phantom parameter
+        // unconstrained by its operands. The caller and callee share this binder.
+        let mut args = type_args.to_vec();
+        if let Some(callee) = self.w.driver.functions.get(&def) {
+            for (arg, var) in args.iter_mut().zip(&callee.type_vars) {
+                if matches!(arg.kind(db), TyKind::Unknown)
+                    && var.owner.kind(db) == DefKind::Contract
+                    && let Some(binder) = self.info.type_vars.iter().position(|v| v == var)
+                {
+                    *arg = Ty::bound(db, binder as u32);
+                }
+            }
+        }
         let evidence = found
             .iter()
             .map(|(_, evidence)| self.evidence(evidence))
             .collect::<R<Vec<_>>>()?;
-        self.w
-            .instantiated_function(def, scheme, type_args, evidence)
+        self.w.instantiated_function(def, scheme, &args, evidence)
     }
 
     /// A trait's method as a callee or a value: the first evidence found is
@@ -1936,6 +2092,17 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                 self.method_ref(Some(class), &name, &found, ty)
             }
             hir_nameres::Resolution::Field(field) => {
+                if self.w.legacy_storage {
+                    let (name, read) = self.legacy_field_call(field, None)?;
+                    return Ok(node(
+                        "sugar",
+                        vec![
+                            ("form", o(vec![("fieldRead", s(name))])),
+                            ("means", read),
+                            ("ty", ty),
+                        ],
+                    ));
+                }
                 let (place, place_ty, field_name) = self.field_ref(field)?;
                 // A storage array's field is its handle: it is not loaded.
                 let means = if ty_is_storage_array(db, place_ty) && place_ty == sem_ty {
@@ -2035,7 +2202,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
             .index
             .expr_tys
             .get(&(body, expr))
-            .is_some_and(|ty| ty_is_storage_collection(db, *ty))
+            .is_some_and(|ty| ty_is_storage_collection(db, self.collection_ty(*ty)))
         {
             return true;
         }
@@ -2069,7 +2236,10 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                 self.storage_index_place(body, expr)
             }
             ExprKind::TypeAnnot { expr: inner, .. } => self.collection_place(body, *inner),
-            _ => Ok((self.expr(body, expr)?, self.sem_ty(body, expr)?)),
+            _ => Ok((
+                self.expr(body, expr)?,
+                self.collection_ty(self.sem_ty(body, expr)?),
+            )),
         }
     }
 
@@ -2102,7 +2272,24 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
             .preds(db)
             .iter()
             .filter(|pred| matches!(pred.kind(db), PredKind::InClass { .. }))
-            .map(|pred| self.evidence(&self.w.solve(self.env, subst.apply_pred(db, *pred))?))
+            .map(|pred| {
+                let goal = subst.apply_pred(db, *pred);
+                // An implicit std helper first uses the caller's dictionaries.
+                // Its own module supplies otherwise invisible standard impls.
+                let env = if pred_is_closed(db, goal)
+                    && matches!(
+                        solve(db, self.env, canonical_goal(db, goal)),
+                        Solution::NoSolution
+                    ) {
+                    self.w
+                        .driver
+                        .try_module_trait_env(self.w.driver.functions[&def].module)
+                        .ok_or("a module without a trait environment")?
+                } else {
+                    self.env
+                };
+                self.evidence(&self.w.solve(env, goal)?)
+            })
             .collect::<R<Vec<_>>>()?;
         self.w
             .instantiated_function(def, scheme, &subst.specialization_args(), evidence)
@@ -2251,26 +2438,25 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         ty: SailJson,
     ) -> R<SailJson> {
         let db = self.db();
-        if let Some(proof) = self.index.string_coercion_evidence.get(&(body, id)) {
-            // Inference attaches Str.fromString at the expected result type to concatLit.
-            let identity = self
-                .w
-                .std_adt_ty("string", Vec::new())
-                .is_ok_and(|(_, string)| {
-                    *proof
-                        == LogicalEvidence::Builtin {
-                            pred: Pred::in_class(
-                                db,
-                                ClassId::Builtin(BuiltinClassId::Str),
-                                string,
-                                Vec::new(),
-                            ),
-                        }
-                });
-            if !identity {
-                return refuse("a string made by a call and then converted");
-            }
-        }
+        let conversion = self
+            .index
+            .string_coercion_evidence
+            .get(&(body, id))
+            .and_then(|proof| {
+                let source = self
+                    .w
+                    .std_adt_ty("string", vec![])
+                    .map_or_else(|_| Ty::string(db), |(_, ty)| ty);
+                let identity = LogicalEvidence::Builtin {
+                    pred: Pred::in_class(
+                        db,
+                        ClassId::Builtin(BuiltinClassId::Str),
+                        source,
+                        Vec::new(),
+                    ),
+                };
+                (proof != &identity).then(|| (source, proof.clone()))
+            });
         let resolution = self.resolution(body, callee);
         let arg_ids = self
             .ufcs_receiver(body, callee, resolution.as_ref())
@@ -2370,6 +2556,26 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         if let Some(invoke) = invoke {
             members.push(("invoke", invoke));
         }
+        if let Some((source, proof)) = conversion {
+            let ret = self.sem_ty(body, id)?;
+            members.push(("ty", self.w.ty(source)?));
+            let callee = node(
+                "builtin",
+                vec![
+                    ("name", s("Str.fromString")),
+                    ("evidence", self.evidence(&proof)?),
+                    ("ty", self.fn_ty(vec![source], ret)?),
+                ],
+            );
+            return Ok(node(
+                "call",
+                vec![
+                    ("callee", callee),
+                    ("args", a(vec![node("call", members)])),
+                    ("ty", ty),
+                ],
+            ));
+        }
         members.push(("ty", ty));
         Ok(node("call", members))
     }
@@ -2461,6 +2667,9 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
 
     fn expr(&mut self, body: FuncBody<'db>, id: Id<Expr<'db>>) -> R<SailJson> {
         let db = self.db();
+        if let Some(read) = self.compound_reads.get(&(body, id)) {
+            return Ok(read.clone());
+        }
         let expr = body.exprs(db).get(id);
         let sem_ty = self.sem_ty(body, id)?;
         let ty = self.w.ty(sem_ty)?;
@@ -2677,10 +2886,17 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                 body: lambda,
                 ..
             } => {
+                let signature = match sem_ty.kind(db) {
+                    TyKind::Named {
+                        ctor: TyCtor::User(user),
+                        ..
+                    } => self.w.closure_tys.get(&user.def).copied().unwrap_or(sem_ty),
+                    _ => sem_ty,
+                };
                 let TyKind::Function {
                     params: param_tys,
                     ret,
-                } = sem_ty.kind(db)
+                } = signature.kind(db)
                 else {
                     return refuse("a lambda whose type is not a function's");
                 };
@@ -2729,7 +2945,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                         ("ty", ty),
                     ],
                 )),
-                _ if ident_text(db, field) == "length" => refuse("a length"),
+                _ if ident_text(db, field) == "length" => self.length(body, id, *base, sem_ty),
                 _ => refuse("a field of a value"),
             },
             ExprKind::Index { base, .. } if self.is_storage_index_expr(body, *base) => {
@@ -2758,10 +2974,10 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                     ],
                 ))
             }
-            ExprKind::Index { .. } => refuse("an index"),
-            ExprKind::Slice { .. } => refuse("a slice"),
-            ExprKind::NewArray { .. } => refuse("a new array"),
-            ExprKind::Array(_) => refuse("an array literal"),
+            ExprKind::Index { base, index } => self.index_read(body, id, *base, *index, sem_ty),
+            ExprKind::Slice { base, start, end } => self.slice(body, *base, *start, *end, sem_ty),
+            ExprKind::NewArray { len, .. } => self.new_array(body, *len, sem_ty),
+            ExprKind::Array(elems) => self.array_literal(body, elems, sem_ty),
         }
     }
 
@@ -2838,7 +3054,23 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                 _ => refuse("a pattern whose constructor is not resolved"),
             },
             PatKind::Tuple { elems } => Ok(self.tuple_pat(body, elems)?.0),
-            PatKind::ComptimeLabel { .. } => refuse("a comptime label as a pattern"),
+            PatKind::ComptimeLabel { expr, .. } => {
+                // A literal label already is its value. An arbitrary label
+                // still needs its expression and stage in the pattern.
+                let ExprKind::Lit(LitKind::Number(text) | LitKind::Hex(text)) =
+                    &body.exprs(db).get(*expr).kind
+                else {
+                    return refuse("a comptime label as a pattern");
+                };
+                let mut members = vec![("int", s(decimal(text)?))];
+                if let Some(via) =
+                    self.literal_via(self.index.integer_literal_evidence.get(&(body, *expr)))?
+                {
+                    members.push(("via", via));
+                }
+                members.push(("ty", ty));
+                Ok(node("lit", members))
+            }
         }
     }
 
@@ -2981,6 +3213,19 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                     }
                     return self.storage_index_store(body, *lhs, *rhs);
                 }
+                if *op == AssignOp::Plain
+                    && let ExprKind::Field { base, field } = &target.kind
+                    && self.resolution(body, *lhs).is_none()
+                    && let Some(hir_nameres::Resolution::Field(root)) = self.resolution(body, *base)
+                    && let Some((adt, index)) = self.struct_field(body, *base, field)
+                {
+                    return self.struct_store(body, *lhs, *rhs, root, adt, index);
+                }
+                if *op == AssignOp::Plain
+                    && let Some((place, base, index)) = self.index_target(body, *lhs)
+                {
+                    return self.index_store(body, place, base, index, *rhs);
+                }
                 let ExprKind::Ident(name) = &target.kind else {
                     return refuse(match &target.kind {
                         ExprKind::Index { .. } => "an assignment to an index",
@@ -2994,23 +3239,34 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                     return refuse("a compound assignment");
                 }
                 if let Some(hir_nameres::Resolution::Field(field)) = resolution {
-                    if matches!(&body.exprs(db).get(*rhs).kind, ExprKind::Array(_)) {
-                        return refuse("an array literal");
-                    }
-                    let (place, place_ty, field_name) = self.field_ref(field)?;
-                    let unit = Ty::unit(db);
-                    let assign_ty =
-                        Ty::function(db, vec![place_ty, self.sem_ty(body, *rhs)?], unit);
-                    let callee = self.field_method("Assign", "assign", assign_ty)?;
-                    let value = self.expr(body, *rhs)?;
-                    let call = node(
-                        "call",
-                        vec![
-                            ("callee", callee),
-                            ("args", a(vec![place, value])),
-                            ("ty", self.w.ty(unit)?),
-                        ],
-                    );
+                    let (field_name, call) = if self.w.legacy_storage {
+                        let value = self.expr(body, *rhs)?;
+                        self.legacy_field_call(field, Some(value))?
+                    } else {
+                        let (place, place_ty, field_name) = self.field_ref(field)?;
+                        let unit = Ty::unit(db);
+                        let rhs_ty = self.sem_ty(body, *rhs)?;
+                        let value = self.expr(body, *rhs)?;
+                        let call = if matches!(body.exprs(db).get(*rhs).kind, ExprKind::Array(_)) {
+                            self.std_call(
+                                "storeArrayLit",
+                                vec![(place, place_ty), (value, rhs_ty)],
+                                unit,
+                            )?
+                        } else {
+                            let assign_ty = Ty::function(db, vec![place_ty, rhs_ty], unit);
+                            let callee = self.field_method("Assign", "assign", assign_ty)?;
+                            node(
+                                "call",
+                                vec![
+                                    ("callee", callee),
+                                    ("args", a(vec![place, value])),
+                                    ("ty", self.w.ty(unit)?),
+                                ],
+                            )
+                        };
+                        (field_name, call)
+                    };
                     let mut members = vec![("form", o(vec![("fieldWrite", s(&field_name))]))];
                     if field_initializer {
                         let from = format!("{}.{field_name}", self.w.def_name(field.contract));

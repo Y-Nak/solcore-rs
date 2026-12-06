@@ -428,7 +428,7 @@ impl<'db> Driver<'db> {
         })
     }
 
-    fn generic_class_for_module(&self, module: Module<'db>) -> Option<DefId<'db>> {
+    pub(super) fn generic_class_for_module(&self, module: Module<'db>) -> Option<DefId<'db>> {
         let imported =
             module_id_for_source_file(self.db, module.def_id_value(self.db).file(self.db))
                 .and_then(|module_id| {
