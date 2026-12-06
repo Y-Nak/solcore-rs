@@ -92,6 +92,18 @@ pub enum ModuleDiagnostic<'db> {
         /// Span of the duplicate occurrence.
         second: LabelSpan,
     },
+    /// `SC0124`: one export list names an item twice, or one exported item's
+    /// constructor list names a constructor twice.
+    DuplicateExportListName {
+        /// Repeated name.
+        name: String,
+        /// The syntactic list containing both occurrences.
+        list: &'static str,
+        /// Span of the first occurrence.
+        first: LabelSpan,
+        /// Span of the repeated occurrence.
+        second: LabelSpan,
+    },
     /// `SC0118`: an external-library path has no configured root.
     MissingExternalRoot {
         /// External library name.
@@ -256,6 +268,15 @@ impl<'db> ModuleDiagnostic<'db> {
                     Some("first selected import with this name"),
                 )
                 .with_note("list each selected or hidden name only once"),
+            ModuleDiagnostic::DuplicateExportListName {
+                name,
+                list,
+                first,
+                second,
+            } => Diagnostic::error(format!("duplicate name `{name}` in {list}"))
+                .with_code(DiagnosticCode::NAMERES_DUPLICATE_LIST_NAME)
+                .with_primary_label_span(second.clone(), Some("repeated here"))
+                .with_secondary_label_span(first.clone(), Some("first occurrence")),
             ModuleDiagnostic::MissingExternalRoot { name, span } => {
                 Diagnostic::error(format!("external library root is not configured: @{name}"))
                     .with_code(DiagnosticCode::MODULE_MISSING_EXTERNAL_ROOT)
@@ -607,6 +628,7 @@ fn collect_module_validation_diagnostics<'db>(
     }
 
     validate_imports(db, module, &mut diagnostics);
+    validate_export_lists(db, module, &mut diagnostics);
     let _ = public_interface(db, module);
     let raw = expand_module_exports(db, module, ExportResolutionMode::Strict, &mut diagnostics);
     validate_duplicate_exports(db, module, &raw, &mut diagnostics);
@@ -707,6 +729,21 @@ pub(super) fn duplicate_selector_diag<'db>(
 ) -> ModuleDiagnostic<'db> {
     ModuleDiagnostic::DuplicateImportSelector {
         name: name.to_owned(),
+        first: LabelSpan::from_span(db, first),
+        second: LabelSpan::from_span(db, second),
+    }
+}
+
+pub(super) fn duplicate_export_list_name_diag<'db>(
+    db: &'db dyn Db,
+    list: &'static str,
+    first: Span<'db>,
+    second: Span<'db>,
+    name: &str,
+) -> ModuleDiagnostic<'db> {
+    ModuleDiagnostic::DuplicateExportListName {
+        name: name.to_owned(),
+        list,
         first: LabelSpan::from_span(db, first),
         second: LabelSpan::from_span(db, second),
     }

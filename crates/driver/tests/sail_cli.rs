@@ -233,6 +233,82 @@ fn resolved_bodies_retain_the_selected_calls_and_single_evaluation() {
     );
 }
 
+/// Each subexpression of a compound assignment's place, and of a plain
+/// assignment's, occurs in a function's document as often as in its source,
+/// at every place form of the two inputs; their e2e results show the compiled
+/// code evaluating it once as well.
+#[test]
+fn compound_places_keep_each_effect_once() {
+    const EFFECTS: [&str; 10] = [
+        "at",
+        "wordAt",
+        "value",
+        "same",
+        "sameRows",
+        "sameSlots",
+        "sameWrap",
+        "sameHandle",
+        "bump",
+        "bumpThrough",
+    ];
+    for fixture in ["compound-place-once", "compound-place-operators"] {
+        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../tests/e2e/{fixture}/main.sol"));
+        let source = fs::read_to_string(&input).unwrap();
+        let docs = emit_sail_documents(&input);
+        check_sail_documents(&docs, None);
+        let doc: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
+        let mut checked = 0;
+        for f in doc["functions"].as_array().unwrap() {
+            let name = sail::string(&f["name"]);
+            let short = name.rsplit('.').next().unwrap_or(name);
+            let Some(body) = function_source(&source, short) else {
+                continue;
+            };
+            assert!(f["body"].is_array(), "{name}: {}", f["refused"]);
+            let text = f["body"].to_string();
+            for effect in EFFECTS {
+                assert_eq!(
+                    text.matches(&format!("\"main:main.{effect}\"")).count(),
+                    calls_in(body, effect),
+                    "{name}: calls of {effect}"
+                );
+            }
+            checked += 1;
+        }
+        assert!(checked >= 10, "{fixture}: {checked} functions checked");
+    }
+}
+
+/// The braced body of the first function declared as `name` in `source`.
+fn function_source<'a>(source: &'a str, name: &str) -> Option<&'a str> {
+    let start = source.find(&format!("function {name}("))?;
+    let open = start + source[start..].find('{')?;
+    let mut depth = 0usize;
+    for (offset, c) in source[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&source[open..=open + offset]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// How often `body` calls the function `name` by its bare name.
+fn calls_in(body: &str, name: &str) -> usize {
+    body.match_indices(&format!("{name}("))
+        .filter(|(at, _)| {
+            !body[..*at].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.')
+        })
+        .count()
+}
+
 #[test]
 fn field_ordinals_and_phantom_contract_arguments_have_existing_sail_forms() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/e2e");

@@ -70,10 +70,10 @@ pub use diagnostics::{
 };
 use diagnostics::{
     ambiguous_import_diag, conflicting_unqualified_name_diag, duplicate_export_item_diag,
-    duplicate_export_module_diag, duplicate_qualifier_diag, duplicate_selector_diag,
-    missing_external_root_diag, module_not_found_diag, module_root_span, unknown_import_item_diag,
-    unknown_local_ctor_diag, unknown_local_export_diag, unknown_reexport_ctor_diag,
-    unknown_reexport_diag,
+    duplicate_export_list_name_diag, duplicate_export_module_diag, duplicate_qualifier_diag,
+    duplicate_selector_diag, missing_external_root_diag, module_not_found_diag, module_root_span,
+    unknown_import_item_diag, unknown_local_ctor_diag, unknown_local_export_diag,
+    unknown_reexport_ctor_diag, unknown_reexport_diag,
 };
 use env::module_has_parse_errors;
 pub use env::{module_env, module_env_for_hir_module, module_import_surface, resolve_module_full};
@@ -121,6 +121,7 @@ use util::{
     unique_origins, unique_strings,
 };
 use validation::{
-    default_module_binding_name, interface_names, validate_duplicate_exports, validate_imports,
+    default_module_binding_name, interface_names, validate_duplicate_exports,
+    validate_export_lists, validate_imports,
 };
 pub use validation::{validate_module, validate_reachable};
