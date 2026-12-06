@@ -2681,7 +2681,8 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         field: &SpannedElem<'db, Ident<'db>>,
     ) -> Option<(DefId<'db>, usize)> {
         let db = self.db();
-        let ty = self.index.expr_tys.get(&(body, base))?;
+        // A staged struct value is projected like its value.
+        let ty = strip_comptime_ty(db, *self.index.expr_tys.get(&(body, base))?);
         let TyKind::Named {
             ctor: TyCtor::User(user),
             ..

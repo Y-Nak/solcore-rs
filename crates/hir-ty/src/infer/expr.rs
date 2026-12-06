@@ -311,12 +311,26 @@ impl<'db> InferCtx<'db> {
         };
         let receiver = self.engine.resolve(receiver);
         let receiver = self.normalize_aliases(receiver);
-        if let Some(selection) = self.requested_members.get_mut(&(body, expr))
-            && (matches!(receiver, InferTy::Comptime(_))
-                || matches!(&receiver, InferTy::Named { ctor: TyCtor::User(user), .. }
-                    if ["memory","storage"].iter().any(|name| crate::support::is_canonical_std_def_named(self.db,user.def,name))))
-        {
-            *selection = member_write::MemberSelection::ReferenceOrStaged;
+        if let Some(selection) = self.requested_members.get_mut(&(body, expr)) {
+            if matches!(receiver, InferTy::Comptime(_)) {
+                *selection = member_write::MemberSelection::Staged;
+            } else if matches!(&receiver, InferTy::Named { ctor: TyCtor::User(user), .. }
+                    if ["memory","storage"].iter().any(|name| crate::support::is_canonical_std_def_named(self.db,user.def,name)))
+            {
+                *selection = member_write::MemberSelection::Reference;
+            }
+        }
+        // A field of a staged struct value is itself staged: `p.x` on
+        // `p: comptime<P>` has type `comptime<F>` for the field's type `F`.
+        // A write is refused: the selection above is staged.
+        if let InferTy::Comptime(inner) = receiver {
+            let inner = self.engine.resolve(*inner);
+            let inner = self.normalize_aliases(inner);
+            let field_ty = self.infer_struct_field(body, expr, base, inner, opaque_receiver)?;
+            return Some(match self.engine.resolve(field_ty) {
+                staged @ InferTy::Comptime(_) => staged,
+                field_ty => InferTy::Comptime(Box::new(field_ty)),
+            });
         }
         let InferTy::Named {
             ctor:

@@ -49,6 +49,20 @@ fn declaration_errors_are_checked_before_emission() {
     }
 }
 
+#[test]
+fn comptime_assignments_are_checked_before_emission() {
+    let checked = check_before_emission("comptime_assignment");
+    let refused = checked
+        .lines()
+        .filter(|line| line.contains("error["))
+        .collect::<Vec<_>>();
+    assert!(!refused.is_empty(), "{checked}");
+    assert!(
+        refused.iter().all(|line| line.contains("error[SC0257]")),
+        "{checked}"
+    );
+}
+
 fn check_before_emission(fixture: &str) -> String {
     let input = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../uitest/tests/fixtures/typeck")

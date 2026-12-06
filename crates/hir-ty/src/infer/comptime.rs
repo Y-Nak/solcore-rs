@@ -114,6 +114,8 @@ struct ComptimeChecker<'db> {
     pre_typeck_desugar: Vec<BodyPreTypeckDesugarPlan<'db>>,
     scopes: Vec<FxHashMap<String, ComptimeBindingKey<'db>>>,
     bindings: FxHashMap<ComptimeBindingKey<'db>, ComptimeValue>,
+    /// Bindings of `comptime` type with their names and declarations.
+    staged_bindings: FxHashMap<ComptimeBindingKey<'db>, (String, LabelSpan)>,
     diagnostics: Vec<TypeckDiagnostic>,
     obligations: Vec<ComptimeObligation<'db>>,
     root_sig: ComptimeCallableSig,
@@ -146,6 +148,7 @@ impl<'db> ComptimeChecker<'db> {
             pre_typeck_desugar: context.pre_typeck_desugar,
             scopes: vec![FxHashMap::default()],
             bindings: FxHashMap::default(),
+            staged_bindings: FxHashMap::default(),
             diagnostics: Vec::new(),
             obligations: Vec::new(),
             current_return_comptime: root_sig.ret_comptime,
@@ -174,6 +177,7 @@ impl<'db> ComptimeChecker<'db> {
         mut self,
         function: FunctionDef<'db>,
         body: FuncBody<'db>,
+        staged_params: &[bool],
     ) -> ComptimeCheckResult<'db> {
         let param_requirements = self
             .root_sig
@@ -187,6 +191,7 @@ impl<'db> ComptimeChecker<'db> {
             body,
             function.sig(self.db).params.atom(),
             &param_requirements,
+            staged_params,
         );
         self.check_stmt_sequence(body, statements);
         ComptimeCheckResult {
@@ -200,6 +205,7 @@ impl<'db> ComptimeChecker<'db> {
         body: FuncBody<'db>,
         params: &[FuncParam<'db>],
         requirements: &[bool],
+        staged: &[bool],
     ) {
         for (index, param) in params.iter().enumerate() {
             let Some(name) = param_name(self.db, param).map(str::to_owned) else {
@@ -209,6 +215,14 @@ impl<'db> ComptimeChecker<'db> {
                 body,
                 index: hir_nameres::ParamIndex::from_usize(index),
             });
+            if staged.get(index).copied().unwrap_or(false)
+                && let FuncParam::Typed { name: ident, .. } | FuncParam::Untyped { name: ident, .. } =
+                    param
+            {
+                let declaration = LabelSpan::from_span(self.db, ident.span(self.db));
+                self.staged_bindings
+                    .insert(key, (name.clone(), declaration));
+            }
             let value = if requirements.get(index).copied().unwrap_or(false)
                 || self.current_return_comptime
             {
@@ -248,6 +262,7 @@ impl<'db> ComptimeChecker<'db> {
             } => {
                 let declared_comptime = comptime.is_some()
                     || self.semantic_type_ref_requires_comptime(ty.as_ref().copied());
+                let staged = comptime.is_some() || self.semantic_type_ref_is_staged(*ty);
                 let init_value = init
                     .map(|expr| self.classify_expr(body, expr))
                     .unwrap_or(ComptimeValue::Deferred);
@@ -279,6 +294,11 @@ impl<'db> ComptimeChecker<'db> {
                     body,
                     stmt: stmt_id,
                 };
+                if staged {
+                    let declaration = LabelSpan::from_span(self.db, name.span(self.db));
+                    self.staged_bindings
+                        .insert(key, (name_text.clone(), declaration));
+                }
                 self.bindings.insert(key, value);
                 self.add_name(name_text, key);
                 ComptimeValue::Comptime
@@ -322,6 +342,11 @@ impl<'db> ComptimeChecker<'db> {
             }
             StmtKind::Assign { lhs, rhs, .. } => {
                 let rhs_value = self.classify_expr(body, *rhs);
+                let span = self.stmt_label_span(body, stmt_id);
+                // A refused write leaves the binding's value as it was.
+                if self.check_staged_assignment(span, self.assignment_root_key(body, *lhs)) {
+                    return rhs_value;
+                }
                 if let Some(key) = self.binding_key_for_expr(body, *lhs) {
                     self.bindings.insert(key, rhs_value);
                 }
@@ -389,7 +414,10 @@ impl<'db> ComptimeChecker<'db> {
                 self.pop_scope();
                 value
             }
-            StmtKind::Assembly { .. } => ComptimeValue::Deferred,
+            StmtKind::Assembly { body: yul } => {
+                self.check_assembly_assignments(yul);
+                ComptimeValue::Deferred
+            }
             StmtKind::Break | StmtKind::Continue => ComptimeValue::Deferred,
             StmtKind::Error => ComptimeValue::Deferred,
         }
@@ -550,12 +578,22 @@ impl<'db> ComptimeChecker<'db> {
                 FuncParam::Error { .. } => false,
             })
             .collect::<Vec<_>>();
+        let staged = params
+            .iter()
+            .map(|param| match param {
+                FuncParam::Typed { comptime, ty, .. } => {
+                    comptime.is_some() || self.semantic_type_ref_is_staged(Some(*ty))
+                }
+                FuncParam::Untyped { comptime, .. } => comptime.is_some(),
+                FuncParam::Error { .. } => false,
+            })
+            .collect::<Vec<_>>();
         let return_requirement = self.semantic_type_ref_requires_comptime(ret);
         let previous_function = std::mem::replace(&mut self.current_function, "lambda".to_owned());
         let previous_return =
             std::mem::replace(&mut self.current_return_comptime, return_requirement);
         self.push_scope();
-        self.bind_params(lambda_body, params, &param_requirements);
+        self.bind_params(lambda_body, params, &param_requirements, &staged);
         self.check_stmt_sequence(lambda_body, lambda_body.top_level_stmts(self.db));
         self.pop_scope();
         self.current_function = previous_function;
@@ -574,6 +612,99 @@ impl<'db> ComptimeChecker<'db> {
         let lowered = lowerer.lower_type(ty);
         let mut normalizer = AliasNormalizer::new(self.db, self.hir_module, &self.item_resolutions);
         ty_requires_comptime(self.db, normalizer.normalize_ty(lowered))
+    }
+
+    /// Whether an annotation is `comptime<T>`, also through an alias.
+    fn semantic_type_ref_is_staged(&self, ty: Option<TypeRef<'db>>) -> bool {
+        let Some(ty) = ty else {
+            return false;
+        };
+        let lowerer = TypeLowering::from_body_resolutions(
+            self.db,
+            &self.body_resolutions,
+            BinderEnv::from_type_vars(&self.type_vars),
+        );
+        let lowered = lowerer.lower_type(ty);
+        let mut normalizer = AliasNormalizer::new(self.db, self.hir_module, &self.item_resolutions);
+        matches!(
+            normalizer.normalize_ty(lowered).kind(self.db),
+            TyKind::Comptime(_)
+        )
+    }
+
+    /// The binding an assignment's place is rooted at, through field
+    /// projections at any depth.
+    fn assignment_root_key(
+        &self,
+        body: FuncBody<'db>,
+        mut place: Id<Expr<'db>>,
+    ) -> Option<ComptimeBindingKey<'db>> {
+        while let ExprKind::Field { base, .. } = body.exprs(self.db).get(place).kind {
+            place = base;
+        }
+        self.binding_key_for_expr(body, place)
+    }
+
+    /// A binding of `comptime` type names a value known while compiling:
+    /// an assignment to it, or to a field of it, is refused.
+    fn check_staged_assignment(
+        &mut self,
+        span: LabelSpan,
+        key: Option<ComptimeBindingKey<'db>>,
+    ) -> bool {
+        let Some((name, declaration)) = key.and_then(|key| self.staged_bindings.get(&key)) else {
+            return false;
+        };
+        self.diagnostics.push(TypeckDiagnostic::ComptimeAssignment {
+            span,
+            declaration: declaration.clone(),
+            name: name.clone(),
+        });
+        true
+    }
+
+    fn check_assembly_assignments(&mut self, stmts: &[YulStmt<'db>]) {
+        for stmt in stmts {
+            match &stmt.kind {
+                YulStmtKind::Assign { names, .. } => {
+                    for name in names {
+                        let key = self
+                            .body_resolutions
+                            .assembly
+                            .iter()
+                            .find(|occurrence| occurrence.reference() == *name)
+                            .and_then(|occurrence| {
+                                self.binding_key_for_resolution(&occurrence.resolution)
+                            });
+                        let span = LabelSpan::from_span(self.db, stmt.span);
+                        self.check_staged_assignment(span, key);
+                    }
+                }
+                YulStmtKind::Block(body) | YulStmtKind::If { body, .. } => {
+                    self.check_assembly_assignments(body);
+                }
+                YulStmtKind::For {
+                    init, post, body, ..
+                } => {
+                    self.check_assembly_assignments(init);
+                    self.check_assembly_assignments(body);
+                    self.check_assembly_assignments(post);
+                }
+                YulStmtKind::Switch { cases, default, .. } => {
+                    for branch in cases.iter().map(|case| &case.body).chain(default) {
+                        self.check_assembly_assignments(branch);
+                    }
+                }
+                // A Yul function cannot name the enclosing source locals.
+                YulStmtKind::FunctionDef { .. }
+                | YulStmtKind::Let { .. }
+                | YulStmtKind::Expr(_)
+                | YulStmtKind::Leave
+                | YulStmtKind::Break
+                | YulStmtKind::Continue
+                | YulStmtKind::Error => {}
+            }
+        }
     }
 
     fn check_comptime_return(&mut self, span: LabelSpan, value: ComptimeValue) {
@@ -620,7 +751,14 @@ impl<'db> ComptimeChecker<'db> {
         body: FuncBody<'db>,
         expr: Id<Expr<'db>>,
     ) -> Option<ComptimeBindingKey<'db>> {
-        match self.expr_resolution(body, expr)? {
+        self.binding_key_for_resolution(self.expr_resolution(body, expr)?)
+    }
+
+    fn binding_key_for_resolution(
+        &self,
+        resolution: &hir_nameres::Resolution<'db>,
+    ) -> Option<ComptimeBindingKey<'db>> {
+        match resolution {
             hir_nameres::Resolution::Param(param) => Some(ComptimeBindingKey::Param(*param)),
             hir_nameres::Resolution::Local(hir_nameres::LocalBinding::Let { body, stmt }) => {
                 Some(ComptimeBindingKey::Let {
@@ -1147,6 +1285,11 @@ impl<'db> TypeckDiagnosticCollector<'db> {
             );
             return;
         }
+        let staged_params = lowered
+            .params
+            .iter()
+            .map(|param| matches!(param.kind(self.db), TyKind::Comptime(_)))
+            .collect::<Vec<_>>();
         if let Some(root_sig) = callable_sig_from_semantic_scheme(self.db, sig, lowered.scheme) {
             let ComptimeCheckResult {
                 diagnostics,
@@ -1164,7 +1307,7 @@ impl<'db> TypeckDiagnosticCollector<'db> {
                 function,
                 root_sig,
             )
-            .check_function(function, body);
+            .check_function(function, body, &staged_params);
             self.diagnostics.extend(
                 diagnostics
                     .into_iter()
@@ -1300,7 +1443,8 @@ impl<'db> TypeckDiagnosticCollector<'db> {
             info.function,
             root_sig,
         )
-        .check_function(info.function, body);
+        // Only the obligations are read here: no assignment is reported.
+        .check_function(info.function, body, &[]);
         let param_names = param_names(self.db, info.function.sig(self.db).params.atom());
         let mut out = Vec::new();
         for obligation in obligations {

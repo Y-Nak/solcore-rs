@@ -553,10 +553,18 @@ impl<'a> DefinitionCheck<'a> {
                     "field",
                     self.name,
                 );
-                let base = &node["base"]["ty"];
+                // A field of a staged struct value is staged.
+                let staged = node["base"]["ty"].get("comptime");
+                let base = staged.unwrap_or(&node["base"]["ty"]);
                 assert_eq!(base["adt"], node["adt"], "{}: projection base", self.name);
                 self.check_count(&base["args"], &adt["typeParams"], "struct type arguments");
                 let field_ty = substitute(&ctor["fields"][index], items(&base["args"]));
+                let field_ty = match staged {
+                    Some(_) if field_ty.get("comptime").is_none() => {
+                        serde_json::json!({ "comptime": field_ty })
+                    }
+                    _ => field_ty,
+                };
                 assert_eq!(node["ty"], field_ty, "{}: projected field type", self.name);
             }
             Some("call") if node.get("callee").is_some() => {

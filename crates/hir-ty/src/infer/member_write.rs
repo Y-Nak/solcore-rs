@@ -48,7 +48,8 @@ impl<'db> InferenceResult<'db> {
 /// A field-read check fills a slot only when its occurrence belongs to a write target.
 pub(super) enum MemberSelection<'db> {
     Unresolved,
-    ReferenceOrStaged,
+    Reference,
+    Staged,
     Field(MemberProjection<'db, InferTy<'db>>),
 }
 
@@ -89,8 +90,9 @@ impl<'db> InferCtx<'db> {
     }
 
     /// Consume every requested slot, including on an ill-typed path. A missing
-    /// or hidden field was diagnosed by the read checker. Reference and staged
-    /// projections retain their existing assignment diagnostics.
+    /// or hidden field was diagnosed by the read checker. Reference projections
+    /// retain their existing assignment diagnostics; a staged projection rooted
+    /// at a binding of `comptime` type is reported by the comptime checker.
     pub(super) fn resolve_member_target(
         &mut self,
         body: FuncBody<'db>,
@@ -98,14 +100,19 @@ impl<'db> InferCtx<'db> {
     ) -> MemberTarget<'db> {
         let mut projections = Vec::with_capacity(path.fields.len());
         let mut excluded = false;
+        let mut staged = false;
         for field in &path.fields {
             match self.requested_members.remove(&(body, *field)) {
                 Some(MemberSelection::Field(projection)) => projections.push(projection),
-                Some(MemberSelection::ReferenceOrStaged) => excluded = true,
+                Some(MemberSelection::Reference) => excluded = true,
+                Some(MemberSelection::Staged) => staged = true,
                 _ => {}
             }
         }
-        if excluded {
+        if staged && self.is_staged_binding(body, path.root) {
+            return MemberTarget::Diagnosed;
+        }
+        if excluded || staged {
             return MemberTarget::Outside;
         }
         let root = path.root;
@@ -137,6 +144,62 @@ impl<'db> InferCtx<'db> {
             return MemberTarget::Temporary;
         }
         MemberTarget::Outside
+    }
+
+    /// A `let` annotated `comptime<T>` (also through an alias), or a parameter
+    /// of `comptime` type: the bindings whose writes the comptime checker
+    /// refuses (`SC0257`).
+    fn is_staged_binding(&mut self, body: FuncBody<'db>, root: Id<Expr<'db>>) -> bool {
+        let staged = |ctx: &mut Self, ty: Option<InferTy<'db>>| {
+            ty.is_some_and(|ty| {
+                let ty = ctx.engine.resolve(ty);
+                matches!(ctx.normalize_aliases(ty), InferTy::Comptime(_))
+            })
+        };
+        match self.expr_resolutions.get(&(body, root)).cloned() {
+            Some(hir_nameres::Resolution::Local(hir_nameres::LocalBinding::Let { body, stmt })) => {
+                let StmtKind::Let { comptime, ty, .. } = &body.stmts(self.db)[stmt].kind else {
+                    return false;
+                };
+                (comptime.is_some() || ty.is_some())
+                    && staged(self, self.let_tys.get(&(body, stmt)).cloned())
+            }
+            Some(hir_nameres::Resolution::Param(param)) => {
+                let index = param.index.as_u32();
+                let declared = param.body == self.root_body
+                    || self
+                        .lambda_param(param.body, index as usize)
+                        .is_some_and(|param| {
+                            matches!(
+                                param,
+                                FuncParam::Typed { .. }
+                                    | FuncParam::Untyped {
+                                        comptime: Some(_),
+                                        ..
+                                    }
+                            )
+                        });
+                declared && staged(self, self.param_tys.get(&(param.body, index)).cloned())
+            }
+            _ => false,
+        }
+    }
+
+    /// The declared parameter of a lambda nested in the root body. The
+    /// lambda is still being inferred here, so it is found in the syntax.
+    fn lambda_param(&self, lambda: FuncBody<'db>, index: usize) -> Option<FuncParam<'db>> {
+        let mut bodies = vec![self.root_body];
+        while let Some(body) = bodies.pop() {
+            for (_, expr) in body.exprs(self.db).iter() {
+                if let ExprKind::Lambda { params, body, .. } = &expr.kind {
+                    if *body == lambda {
+                        return params.atom().get(index).cloned();
+                    }
+                    bodies.push(*body);
+                }
+            }
+        }
+        None
     }
 
     pub(super) fn record_member_write(

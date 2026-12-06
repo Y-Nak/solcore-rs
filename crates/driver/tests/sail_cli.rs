@@ -716,6 +716,63 @@ impl<t> Both<t, t> where t: Parent {}
 }
 
 #[test]
+fn a_staged_struct_field_is_a_staged_projection() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("main.sol");
+    fs::write(
+        &entry,
+        r#"pragma solcore;
+import * from std;
+struct P { x: word; y: word; }
+struct Q { inner: P; z: word; }
+function staged(comptime q: Q) returns (comptime<word>) { return q.inner.y; }
+"#,
+    )
+    .unwrap();
+    let docs = emit_sail_documents(&entry);
+    check_sail_documents(&docs, None);
+    let main: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
+    let functions = main["functions"].as_array().unwrap();
+    let staged = functions
+        .iter()
+        .find(|f| f["name"] == "main:main.staged")
+        .unwrap();
+    let outer = &staged["body"][0]["value"];
+    let inner = &outer["base"];
+    assert_eq!(outer["k"], "project");
+    assert_eq!(
+        (&outer["adt"], &outer["ctor"], &outer["field"]),
+        (
+            &serde_json::json!("main:main.P"),
+            &serde_json::json!(0),
+            &serde_json::json!(1)
+        )
+    );
+    assert_eq!(
+        outer["ty"],
+        serde_json::json!({"comptime": {"builtin": "word"}})
+    );
+    assert_eq!(inner["k"], "project");
+    assert_eq!(
+        (&inner["adt"], &inner["field"]),
+        (&serde_json::json!("main:main.Q"), &serde_json::json!(0))
+    );
+    assert_eq!(
+        inner["ty"],
+        serde_json::json!({"comptime": {"adt": "main:main.P", "args": []}})
+    );
+    assert_eq!(
+        inner["base"],
+        serde_json::json!({
+            "k": "param",
+            "index": 0,
+            "name": "q",
+            "ty": {"comptime": {"adt": "main:main.Q", "args": []}},
+        })
+    );
+}
+
+#[test]
 fn signed_literals_keep_their_value_and_conversion_evidence() {
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("main.sol");

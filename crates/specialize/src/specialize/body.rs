@@ -655,7 +655,13 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
                 } else if self.expr_resolution(expr_id).is_none()
                     && let Some(projection) = self.struct_field_parts(*base, field, expr.span)
                 {
-                    let receiver = self.expr(*base)?;
+                    let mut receiver = self.expr(*base)?;
+                    // A staged receiver is read as its value, like a staged
+                    // argument passed to a runtime parameter.
+                    let value_ty = strip_comptime_ty(self.driver.db, receiver.ty.ty());
+                    if value_ty != receiver.ty.ty() {
+                        receiver.ty = MonoTy::new_unchecked(value_ty);
+                    }
                     self.struct_field_call(receiver, projection, None, None, expr.span)?
                         .kind
                 } else if let Some(resolution) = self.expr_resolution(expr_id) {
@@ -1813,7 +1819,9 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
         span: Span<'db>,
     ) -> Option<StructFieldProjection<'db>> {
         let receiver_ty = self.subst.apply_ty(self.driver.db, self.expr_ty(base)?);
-        let receiver_ty = self.normalize_body_ty(receiver_ty);
+        // A staged receiver is projected as its value: the field read of a
+        // known struct folds while specializing.
+        let receiver_ty = strip_comptime_ty(self.driver.db, self.normalize_body_ty(receiver_ty));
         let TyKind::Named {
             ctor:
                 TyCtor::User(UserTyCtor {
