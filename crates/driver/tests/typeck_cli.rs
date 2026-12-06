@@ -10,8 +10,34 @@ mod empty_tuple_abi;
 
 #[test]
 fn assembly_control_is_checked_before_emission() {
+    let checked = check_before_emission("yul_control");
+    for keyword in ["break", "continue", "leave"] {
+        assert!(checked.contains(&format!("error[SC0251]: Yul `{keyword}` requires")));
+    }
+}
+
+#[test]
+fn name_and_yul_validity_errors_are_checked_before_emission() {
+    for (fixture, codes) in [
+        ("binding_lists", &["SC0124"][..]),
+        ("yul_namespace", &["SC0125"][..]),
+        (
+            "yul_word_validity",
+            &["SC0252", "SC0253", "SC0254", "SC0255", "SC0256"][..],
+        ),
+    ] {
+        let checked = check_before_emission(fixture);
+        for code in codes {
+            assert!(checked.contains(&format!("error[{code}]")), "{checked}");
+        }
+    }
+}
+
+fn check_before_emission(fixture: &str) -> String {
     let input = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../uitest/tests/fixtures/typeck/yul_control/main.sol");
+        .join("../uitest/tests/fixtures/typeck")
+        .join(fixture)
+        .join("main.sol");
     let out = tempfile::tempdir().unwrap();
     let diagnostics = |mode: Option<&str>| {
         let result = Command::new(env!("CARGO_BIN_EXE_solcore-driver"))
@@ -25,9 +51,6 @@ fn assembly_control_is_checked_before_emission() {
         String::from_utf8(result.stderr).unwrap()
     };
     let checked = diagnostics(None);
-    for keyword in ["break", "continue", "leave"] {
-        assert!(checked.contains(&format!("error[SC0251]: Yul `{keyword}` requires")));
-    }
     for mode in [
         "--emit-yul",
         "--emit-sonatina",
@@ -38,6 +61,7 @@ fn assembly_control_is_checked_before_emission() {
         assert_eq!(diagnostics(Some(mode)), checked, "{mode}");
     }
     assert_eq!(out.path().read_dir().unwrap().count(), 0);
+    checked
 }
 
 #[test]

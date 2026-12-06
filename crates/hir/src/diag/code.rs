@@ -81,6 +81,8 @@ impl DiagnosticCode {
     /// A constructor or field of an imported data type is not exported.
     pub const NAMERES_HIDDEN_CONSTRUCTOR: &'static str = "SC0122";
     pub const NAMERES_DUPLICATE_PATTERN_BINDING: &'static str = "SC0123";
+    pub const NAMERES_DUPLICATE_LIST_NAME: &'static str = "SC0124";
+    pub const NAMERES_YUL_VARIABLE_FUNCTION: &'static str = "SC0125";
 
     pub const TYPECK_MISMATCH: &'static str = "SC0201";
     pub const TYPECK_RECURSIVE_TYPE_OR_UNKNOWN_INSTANCE_METHOD: &'static str = "SC0202";
@@ -129,6 +131,11 @@ impl DiagnosticCode {
     pub const TYPECK_UNDECLARED_INSTANCE_METHOD_CONSTRAINT: &'static str = "SC0249";
     pub const TYPECK_UNASSIGNED_LOCAL: &'static str = "SC0250";
     pub const TYPECK_MISPLACED_YUL_CONTROL: &'static str = "SC0251";
+    pub const TYPECK_DUPLICATE_YUL_CASE: &'static str = "SC0252";
+    pub const TYPECK_YUL_FUNCTION_IN_LOOP_INIT: &'static str = "SC0253";
+    pub const TYPECK_YUL_MEMORYGUARD_LITERAL: &'static str = "SC0254";
+    pub const TYPECK_YUL_NUMBER_TOO_LARGE: &'static str = "SC0255";
+    pub const TYPECK_YUL_STRING_TOO_LONG: &'static str = "SC0256";
     pub const TYPECK_AMBIGUOUS_INFERENCE_OR_TYPE_CONSTRUCTOR_ARITY: &'static str = "SC0299";
     pub const TYPECK_NON_EXHAUSTIVE_MATCH: &'static str = "SC0302";
     pub const EMIT_NON_EXHAUSTIVE_MATCH: &'static str = "SC0302";
@@ -261,6 +268,14 @@ impl DiagnosticCode {
             "NAMERES_DUPLICATE_PATTERN_BINDING",
             Self::NAMERES_DUPLICATE_PATTERN_BINDING,
         ),
+        DiagnosticCodeEntry::new(
+            "NAMERES_DUPLICATE_LIST_NAME",
+            Self::NAMERES_DUPLICATE_LIST_NAME,
+        ),
+        DiagnosticCodeEntry::new(
+            "NAMERES_YUL_VARIABLE_FUNCTION",
+            Self::NAMERES_YUL_VARIABLE_FUNCTION,
+        ),
         DiagnosticCodeEntry::new("TYPECK_MISMATCH", Self::TYPECK_MISMATCH),
         DiagnosticCodeEntry::new(
             "TYPECK_RECURSIVE_TYPE_OR_UNKNOWN_INSTANCE_METHOD",
@@ -308,6 +323,23 @@ impl DiagnosticCode {
         DiagnosticCodeEntry::new(
             "TYPECK_MISPLACED_YUL_CONTROL",
             Self::TYPECK_MISPLACED_YUL_CONTROL,
+        ),
+        DiagnosticCodeEntry::new("TYPECK_DUPLICATE_YUL_CASE", Self::TYPECK_DUPLICATE_YUL_CASE),
+        DiagnosticCodeEntry::new(
+            "TYPECK_YUL_FUNCTION_IN_LOOP_INIT",
+            Self::TYPECK_YUL_FUNCTION_IN_LOOP_INIT,
+        ),
+        DiagnosticCodeEntry::new(
+            "TYPECK_YUL_MEMORYGUARD_LITERAL",
+            Self::TYPECK_YUL_MEMORYGUARD_LITERAL,
+        ),
+        DiagnosticCodeEntry::new(
+            "TYPECK_YUL_NUMBER_TOO_LARGE",
+            Self::TYPECK_YUL_NUMBER_TOO_LARGE,
+        ),
+        DiagnosticCodeEntry::new(
+            "TYPECK_YUL_STRING_TOO_LONG",
+            Self::TYPECK_YUL_STRING_TOO_LONG,
         ),
         DiagnosticCodeEntry::new("TYPECK_COVERAGE_CONDITION", Self::TYPECK_COVERAGE_CONDITION),
         DiagnosticCodeEntry::new(

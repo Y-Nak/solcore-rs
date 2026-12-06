@@ -136,6 +136,26 @@ pub enum NameresDiagnostic {
         /// Span of the first binding in the same arm.
         first: LabelSpan,
     },
+    /// A name occurs twice in a single parameter or target list.
+    DuplicateListName {
+        /// The repeated identifier.
+        name: String,
+        /// The syntactic list containing both occurrences.
+        list: &'static str,
+        /// The repeated occurrence.
+        span: LabelSpan,
+        /// The original occurrence in this list.
+        first: LabelSpan,
+    },
+    /// A visible variable and an inline Yul function share a name.
+    YulVariableFunction {
+        /// The name shared by both kinds of declaration.
+        name: String,
+        /// The later declaration in source order.
+        span: LabelSpan,
+        /// Earlier declarations visible at the conflict.
+        earlier: Vec<LabelSpan>,
+    },
 }
 
 impl NameresDiagnostic {
@@ -314,6 +334,54 @@ impl NameresDiagnostic {
                     .with_primary_label_span(span.clone(), Some("bound again here"))
                     .with_secondary_label_span(first.clone(), Some("first bound here"))
             }
+            NameresDiagnostic::DuplicateListName {
+                name,
+                list,
+                span,
+                first,
+            } => Diagnostic::error(format!("duplicate name `{name}` in {list}"))
+                .with_code(DiagnosticCode::NAMERES_DUPLICATE_LIST_NAME)
+                .with_primary_label_span(span.clone(), Some("repeated here"))
+                .with_secondary_label_span(first.clone(), Some("first occurrence")),
+            NameresDiagnostic::YulVariableFunction {
+                name,
+                span,
+                earlier,
+            } => {
+                let mut diagnostic =
+                    Diagnostic::error(format!("variable and Yul function share the name `{name}`"))
+                        .with_code(DiagnosticCode::NAMERES_YUL_VARIABLE_FUNCTION)
+                        .with_primary_label_span(span.clone(), Some("conflicting declaration"));
+                for previous in earlier {
+                    diagnostic = diagnostic
+                        .with_secondary_label_span(previous.clone(), Some("previous declaration"));
+                }
+                diagnostic
+            }
+        }
+    }
+}
+
+pub(super) fn check_list_names<'a, 'db: 'a>(
+    db: &'db dyn Db,
+    names: impl Iterator<Item = &'a SpannedElem<'db, Ident<'db>>>,
+    list: &'static str,
+    diagnostics: &mut Vec<NameresDiagnostic>,
+) {
+    use std::collections::hash_map::Entry;
+    let mut first = FxHashMap::default();
+    for name in names {
+        let span = name.span(db);
+        match first.entry(*name.atom()) {
+            Entry::Vacant(entry) => {
+                entry.insert(span);
+            }
+            Entry::Occupied(entry) => diagnostics.push(NameresDiagnostic::DuplicateListName {
+                name: ident_text(db, name),
+                list,
+                span: LabelSpan::from_span(db, span),
+                first: LabelSpan::from_span(db, *entry.get()),
+            }),
         }
     }
 }

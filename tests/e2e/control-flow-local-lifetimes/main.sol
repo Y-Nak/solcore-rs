@@ -225,10 +225,10 @@ contract ControlFlowLocalLifetimes {
                 let x := 4
                 result := add(result, x)
             }
-            function x(value) -> result {
+            function addTwo(value) -> result {
                 result := add(value, 2)
             }
-            result := add(result, x(6))
+            result := add(result, addTwo(6))
             x := add(x, 1)
         }
         return uint256(result);

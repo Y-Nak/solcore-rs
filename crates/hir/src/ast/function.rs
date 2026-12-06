@@ -670,6 +670,8 @@ pub enum YulLitKind {
 pub struct YulCase<'db> {
     /// Span covering the case label and body.
     pub span: Span<'db>,
+    /// Span of the literal alone, for diagnostics on case values.
+    pub lit_span: Span<'db>,
     /// Literal matched by the case.
     pub lit: YulLitKind,
     /// Statements executed for this case.
