@@ -188,7 +188,7 @@ impl<'db> BodyCheck<'_, 'db> {
                         locals.insert(stmt);
                     }
                 }
-                StmtKind::Assign { op, lhs, rhs } => {
+                StmtKind::Assign { op, lhs, rhs, .. } => {
                     let bare_name = matches!(self.body.exprs(db)[*lhs].kind, ExprKind::Ident(_));
                     if !bare_name || *op != AssignOp::Plain {
                         self.expr(*lhs, flow);

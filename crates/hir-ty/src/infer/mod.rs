@@ -55,6 +55,7 @@ mod desugar_view;
 mod diagnostics;
 mod expr;
 mod lookup;
+mod member_write;
 mod obligations;
 mod origin;
 mod pattern;
@@ -72,6 +73,8 @@ use self::{
     comptime::*, ctx::*, desugar_view::*, diagnostics::*, lookup::*, obligations::*, origin::*,
     schemes::*,
 };
+pub use member_write::{MemberProjection, MemberWrite, MemberWriteValue};
+
 pub use self::{
     ctx::{body_ty_diagnostics, infer_body},
     diagnostics::{
@@ -418,6 +421,8 @@ pub struct InferenceResult<'db> {
     pub root_scheme: TyScheme<'db>,
     /// Expression type table.
     pub expr_tys: Vec<ExprTy<'db>>,
+    /// Field writes on struct values rooted at lexical binders.
+    pub member_writes: Vec<MemberWrite<'db>>,
     /// Instantiations of polymorphic named functions at their references.
     pub function_instantiations: Vec<FunctionInstantiation<'db>>,
     /// Callable signatures for inferred nominal closure types. Their identities

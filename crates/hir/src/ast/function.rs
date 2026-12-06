@@ -199,8 +199,10 @@ pub enum StmtKind<'db> {
         op: AssignOp,
         /// Assignment target expression.
         lhs: Id<Expr<'db>>,
-        /// Assigned value expression.
+        /// Assigned value expression, including the operator of a compound assignment.
         rhs: Id<Expr<'db>>,
+        /// Exact operand occurrence generated from the target in `x op= y` or `x ~=`.
+        compound_read: Option<Id<Expr<'db>>>,
     },
     /// Pattern-matching statement.
     Match {

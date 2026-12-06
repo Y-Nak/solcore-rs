@@ -789,8 +789,8 @@ pub(crate) enum ParsedStmtKind<'src> {
     },
     /// Assignment.
     Assign {
-        /// Assignment operator.
-        op: ParsedAssignOp,
+        /// The RHS contains the read generated for a compound assignment.
+        compound: bool,
         /// Assignment target.
         lhs: ParsedExpr<'src>,
         /// Assigned value.

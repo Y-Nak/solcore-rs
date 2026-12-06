@@ -791,6 +791,7 @@ impl<'db> Driver<'db> {
             evidence_bindings: pending.key.evidence_bindings.clone(),
             depth: pending.depth,
             index,
+            member_operand: None,
             lowered_exprs: FxHashMap::default(),
             locals: params
                 .iter()
