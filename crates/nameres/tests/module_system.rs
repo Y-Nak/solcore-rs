@@ -1012,6 +1012,59 @@ fn recursive_export_cycle_reaches_fixed_point() {
 }
 
 #[test]
+fn distinct_wildcards_and_wildcards_in_separate_exports_are_accepted() {
+    let m = "pragma solcore; export { f, g }; function f() returns (word) { return 1; } function g() returns (word) { return 2; }";
+    let n = "pragma solcore; export { k }; function k() returns (word) { return 3; }";
+    for exports in [
+        "export { *, h };",
+        "export { m.*, h };",
+        "export m.{ *, f };",
+        "export { m.*, n.* };",
+        "export { * }; export { * };",
+        "export { m.* }; export { m.* };",
+        "export m.{ * }; export m.{ * };",
+        "export { h }; export { h };",
+    ] {
+        let main = format!(
+            "pragma solcore; import lib.m; import lib.n; {exports} function h() returns (word) {{ return 0; }} function main() {{}}"
+        );
+        let (db, entry) = load_sources([
+            (vec!["main"], main.as_str()),
+            (vec!["m"], m),
+            (vec!["n"], n),
+        ]);
+        let (_, diagnostics) = run(&db, &entry);
+        assert!(
+            diagnostics.is_empty(),
+            "expected `{exports}` to be accepted\n{}",
+            render_diagnostics(&db, &diagnostics)
+        );
+    }
+}
+
+#[test]
+fn the_same_wildcard_twice_in_one_export_list_is_refused() {
+    let m = "pragma solcore; export { f }; function f() returns (word) { return 1; }";
+    for (exports, name) in [
+        ("export { *, * };", "*"),
+        ("export { m.*, m.* };", "m.*"),
+        ("export m.{ *, * };", "*"),
+    ] {
+        let main = format!(
+            "pragma solcore; import lib.m; {exports} function h() returns (word) {{ return 0; }} function main() {{}}"
+        );
+        let (db, entry) = load_sources([(vec!["main"], main.as_str()), (vec!["m"], m)]);
+        let (_, diagnostics) = run(&db, &entry);
+        assert_eq!(diagnostic_codes(&diagnostics), ["SC0124"], "`{exports}`");
+        assert_eq!(
+            diagnostics[0].message,
+            format!("duplicate name `{name}` in export list"),
+            "`{exports}`"
+        );
+    }
+}
+
+#[test]
 fn external_library_import_uses_configured_root() {
     let fixture = fixture_dir("ok/external");
     let mut external_roots = BTreeMap::new();

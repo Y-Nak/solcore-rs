@@ -310,9 +310,10 @@ fn validate_ambiguous_selected_imports<'db>(
     }
 }
 
-/// Reports a name written twice in one export list (`export { f, f }` or
-/// `export m.{ f, f }`) and a constructor written twice in one exported item's
-/// constructor list (`export { E(A, A) }`), at the second occurrence.
+/// Reports a name or a wildcard written twice in one export list (`export { f, f }`,
+/// `export m.{ f, f }`, `export { *, * }`, `export { m.*, m.* }`) and a constructor
+/// written twice in one exported item's constructor list (`export { E(A, A) }`), at
+/// the second occurrence.
 pub(super) fn validate_export_lists<'db>(
     db: &'db dyn Db,
     module: ModuleId<'db>,
@@ -330,10 +331,9 @@ pub(super) fn validate_export_lists<'db>(
         for exported in names {
             let name = spanned_name_text(db, &exported.name);
             let span = exported.name.span(db);
-            // A wildcard (`*`, `m.*`) names no item; repeating one is left as it is.
-            let wildcard = name == "*" || name.ends_with(".*");
+            // A wildcard (`*`, `m.*`) counts as written: the same wildcard twice is
+            // refused, beside named entries or another module's wildcard it is not.
             match seen.get(&name) {
-                _ if wildcard => {}
                 Some(first) => diagnostics.push(duplicate_export_list_name_diag(
                     db,
                     "export list",
