@@ -33,6 +33,22 @@ fn name_and_yul_validity_errors_are_checked_before_emission() {
     }
 }
 
+#[test]
+fn declaration_errors_are_checked_before_emission() {
+    for (fixture, code) in [
+        ("repeated_type_parameters", "SC0124"),
+        ("repeated_members", "SC0108"),
+        ("unused_impl_parameter", "SC0126"),
+        ("yul_padded_word_overflow", "SC0255"),
+    ] {
+        let diagnostics = check_before_emission(fixture);
+        assert!(
+            diagnostics.contains(&format!("error[{code}]")),
+            "{diagnostics}"
+        );
+    }
+}
+
 fn check_before_emission(fixture: &str) -> String {
     let input = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../uitest/tests/fixtures/typeck")
