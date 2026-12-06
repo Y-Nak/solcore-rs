@@ -31,6 +31,8 @@ pub(super) struct InferCtx<'db> {
     pub(super) return_display_stack: Vec<Option<String>>,
     pub(super) expected_expr_displays: FxHashMap<(FuncBody<'db>, Id<Expr<'db>>), String>,
     pub(super) expr_tys: Vec<(FuncBody<'db>, Id<Expr<'db>>, InferTy<'db>)>,
+    pub(super) requested_members: member_write::MemberSelections<'db>,
+    pub(super) member_writes: Vec<MemberWrite<'db, InferTy<'db>>>,
     pub(super) function_instantiations:
         Vec<(FuncBody<'db>, Id<Expr<'db>>, DefId<'db>, Vec<InferTy<'db>>)>,
     pub(super) pat_tys: Vec<(FuncBody<'db>, Id<Pat<'db>>, InferTy<'db>)>,
@@ -114,6 +116,8 @@ impl<'db> InferCtx<'db> {
             expected_expr_displays: FxHashMap::default(),
             expr_tys: Vec::new(),
             function_instantiations: Vec::new(),
+            requested_members: FxHashMap::default(),
+            member_writes: Vec::new(),
             pat_tys: Vec::new(),
             inferred_expr_resolutions: Vec::new(),
             inferred_pat_resolutions: Vec::new(),
@@ -253,6 +257,31 @@ impl<'db> InferCtx<'db> {
             root_scheme,
             expr_tys,
             function_instantiations,
+            member_writes: self
+                .member_writes
+                .into_iter()
+                .map(|write| MemberWrite {
+                    projections: write
+                        .projections
+                        .into_iter()
+                        .map(|field| MemberProjection {
+                            adt: field.adt,
+                            field: field.field,
+                            receiver_ty: self.engine.ground_ty(field.receiver_ty),
+                            field_tys: field
+                                .field_tys
+                                .into_iter()
+                                .map(|ty| self.engine.ground_ty(ty))
+                                .collect(),
+                        })
+                        .collect(),
+                    body: write.body,
+                    target: write.target,
+                    root: write.root,
+                    binder: write.binder,
+                    value: write.value,
+                })
+                .collect(),
             closure_tys,
             pat_tys,
             inferred_expr_resolutions: self.inferred_expr_resolutions,

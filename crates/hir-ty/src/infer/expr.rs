@@ -311,6 +311,13 @@ impl<'db> InferCtx<'db> {
         };
         let receiver = self.engine.resolve(receiver);
         let receiver = self.normalize_aliases(receiver);
+        if let Some(selection) = self.requested_members.get_mut(&(body, expr))
+            && (matches!(receiver, InferTy::Comptime(_))
+                || matches!(&receiver, InferTy::Named { ctor: TyCtor::User(user), .. }
+                    if ["memory","storage"].iter().any(|name| crate::support::is_canonical_std_def_named(self.db,user.def,name))))
+        {
+            *selection = member_write::MemberSelection::ReferenceOrStaged;
+        }
         let InferTy::Named {
             ctor:
                 TyCtor::User(UserTyCtor {
@@ -336,14 +343,27 @@ impl<'db> InferCtx<'db> {
             .as_ref()?
             .iter()
             .position(|name| (*name.atom()).text(self.db) == field)?;
+        let adt = *def;
         self.unify_expr(body, base, receiver.clone(), loaded_receiver);
         let scheme = self.lookup_adt_ctor_scheme(*def, hir_nameres::CtorIndex::from_usize(0))?;
         let instantiated = self.engine.instantiate_scheme(scheme);
         let InferTy::Function { params, ret } = self.accept_instantiated(instantiated) else {
             return None;
         };
+        let field_ty = params.get(index)?.clone();
+        if info.adt.ctors(self.db).len() == 1
+            && let Some(slot @ member_write::MemberSelection::Unresolved) =
+                self.requested_members.get_mut(&(body, expr))
+        {
+            *slot = member_write::MemberSelection::Field(MemberProjection {
+                adt,
+                field: index,
+                receiver_ty: (*ret).clone(),
+                field_tys: params,
+            });
+        }
         self.unify_expr(body, expr, receiver, *ret);
-        params.get(index).cloned()
+        Some(field_ty)
     }
 
     fn infer_array_expr(

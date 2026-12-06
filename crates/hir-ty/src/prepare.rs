@@ -561,6 +561,7 @@ fn generated_constructor_copy_arguments<'db>(
         let lhs = builder.ident("res");
         let assign = builder.alloc_stmt(StmtKind::Assign {
             op: AssignOp::Plain,
+            compound_read: None,
             lhs,
             rhs: decoded,
         });
@@ -781,6 +782,7 @@ fn constructor_init_body<'db>(
             span: field.span(db),
             kind: StmtKind::Assign {
                 op: AssignOp::Plain,
+                compound_read: None,
                 lhs,
                 rhs,
             },

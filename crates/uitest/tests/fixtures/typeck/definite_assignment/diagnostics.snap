@@ -229,18 +229,6 @@ error[SC0250]: local `y` may be read before it is assigned
     |
 ---
 
-error[SC0201]: type mismatch: expected struct field of a contract storage variable, found non-storage struct field assignment
-   --> /main/main.sol:159:5
-    |
-158 |     let cell: Cell;
-159 |     cell.value = 1;
-    |     ^^^^^^^^^^ expression has mismatched type
-160 | }
-    |
-    = note: expected type: struct field of a contract storage variable
-    = note: found type: non-storage struct field assignment
----
-
 error[SC0250]: local `cell` may be read before it is assigned
    --> /main/main.sol:159:5
     |

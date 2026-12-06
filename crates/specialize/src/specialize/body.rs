@@ -1,5 +1,6 @@
 use super::*;
 
+#[derive(Clone)]
 struct StructFieldProjection<'db> {
     pat: MonoPat<'db>,
     vars: Vec<MonoId<'db>>,
@@ -17,6 +18,8 @@ pub(super) struct BodyCtx<'a, 'db> {
     pub(super) evidence_bindings: Vec<(Pred<'db>, Evidence<'db>)>,
     pub(super) depth: usize,
     pub(super) index: Arc<BodyIndex<'db>>,
+    /// The generated operand of a value-field compound assignment, while lowering its RHS.
+    pub(super) member_operand: Option<(Id<Expr<'db>>, MonoExpr<'db>)>,
     pub(super) lowered_exprs: FxHashMap<Id<Expr<'db>>, MonoExpr<'db>>,
     pub(super) locals: FxHashMap<String, Ty<'db>>,
 }
@@ -400,7 +403,14 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
                 None => None,
             }),
             StmtKind::Expr(expr) => MonoStmtKind::Expr(self.expr(*expr)?),
-            StmtKind::Assign { op, lhs, rhs } if self.struct_storage_field_base(*lhs).is_some() => {
+            StmtKind::Assign { lhs, .. }
+                if let Some(write) = self.result.member_write(self.body, *lhs).cloned() =>
+            {
+                MonoStmtKind::Block(self.local_member_write(&write, span)?)
+            }
+            StmtKind::Assign { op, lhs, rhs, .. }
+                if self.struct_storage_field_base(*lhs).is_some() =>
+            {
                 MonoStmtKind::Block(self.struct_storage_field_store(
                     *lhs,
                     *rhs,
@@ -408,35 +418,35 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
                     span,
                 )?)
             }
-            StmtKind::Assign { op, lhs, rhs } if self.is_storage_index_lhs(*lhs) => {
+            StmtKind::Assign { op, lhs, rhs, .. } if self.is_storage_index_lhs(*lhs) => {
                 MonoStmtKind::Block(self.storage_index_store(*lhs, *rhs, op.binary_op(), span)?)
             }
-            StmtKind::Assign { op, lhs, rhs }
+            StmtKind::Assign { op, lhs, rhs, .. }
                 if *op == hir::ast::function::AssignOp::Plain
                     && self.contract_field_resolution(*lhs).is_some()
                     && self.has_any_canonical_contract_field_access_support() =>
             {
                 MonoStmtKind::Block(self.contract_field_store(*lhs, *rhs, span)?)
             }
-            StmtKind::Assign { op, lhs, rhs }
+            StmtKind::Assign { op, lhs, rhs, .. }
                 if *op == hir::ast::function::AssignOp::Plain
                     && self.is_storage_array_field(*lhs) =>
             {
                 MonoStmtKind::Expr(self.storage_array_field_assign(*lhs, *rhs, span)?)
             }
-            StmtKind::Assign { op, lhs, rhs }
+            StmtKind::Assign { op, lhs, rhs, .. }
                 if *op == hir::ast::function::AssignOp::Plain
                     && self.memory_array_index_parts(*lhs).is_some() =>
             {
                 self.memory_array_index_store(*lhs, *rhs, span)?
             }
-            StmtKind::Assign { op, lhs, rhs }
+            StmtKind::Assign { op, lhs, rhs, .. }
                 if *op == hir::ast::function::AssignOp::Plain
                     && self.user_collection_index_target(*lhs).is_some() =>
             {
                 self.user_collection_index_store(*lhs, *rhs, span)?
             }
-            StmtKind::Assign { op, lhs, rhs } => MonoStmtKind::Assign {
+            StmtKind::Assign { op, lhs, rhs, .. } => MonoStmtKind::Assign {
                 op: *op,
                 lhs: self.expr(*lhs)?,
                 rhs: self.expr(*rhs)?,
@@ -502,6 +512,11 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
     }
 
     pub(super) fn expr(&mut self, expr_id: Id<Expr<'db>>) -> Option<MonoExpr<'db>> {
+        if let Some((id, value)) = &self.member_operand
+            && *id == expr_id
+        {
+            return Some(value.clone());
+        }
         let expr = self.body.exprs(self.driver.db).get(expr_id);
         let mut ty = self
             .expr_ty(expr_id)
@@ -1011,6 +1026,7 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
             evidence_bindings: self.evidence_bindings.clone(),
             depth,
             index: Arc::clone(&self.index),
+            member_operand: None,
             lowered_exprs: FxHashMap::default(),
             locals,
         };
@@ -1848,15 +1864,34 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
         subst.match_ty(self.driver.db, lowered.ret, receiver_ty);
         let mut normalizer =
             AliasNormalizer::new(self.driver.db, module, &resolution.item_resolutions);
-        let vars = lowered
+        let fields = lowered
             .params
+            .into_iter()
+            .map(|ty| normalizer.normalize_ty(subst.apply_ty(self.driver.db, ty)));
+        Some(Self::struct_projection(
+            self.driver.db,
+            adt,
+            index,
+            receiver_ty,
+            fields,
+            span,
+        ))
+    }
+
+    fn struct_projection(
+        db: &'db dyn Db,
+        adt: AdtDef<'db>,
+        index: usize,
+        receiver_ty: Ty<'db>,
+        fields: impl IntoIterator<Item = Ty<'db>>,
+        span: Span<'db>,
+    ) -> StructFieldProjection<'db> {
+        let vars = fields
             .into_iter()
             .enumerate()
             .map(|(index, ty)| MonoId {
                 name: format!("$struct_field_{}_{}", span.begin().as_u32(), index),
-                ty: MonoTy::new_unchecked(
-                    normalizer.normalize_ty(subst.apply_ty(self.driver.db, ty)),
-                ),
+                ty: MonoTy::new_unchecked(ty),
                 span,
             })
             .collect::<Vec<_>>();
@@ -1865,11 +1900,7 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
             ty: MonoTy::new_unchecked(receiver_ty),
             kind: MonoPatKind::Con {
                 ctor: MonoId {
-                    name: ctor_name(
-                        self.driver.db,
-                        Some(adt),
-                        hir_nameres::CtorIndex::from_usize(0),
-                    ),
+                    name: ctor_name(db, Some(adt), hir_nameres::CtorIndex::from_usize(0)),
                     ty: MonoTy::new_unchecked(receiver_ty),
                     span,
                 },
@@ -1883,7 +1914,95 @@ impl<'a, 'db> BodyCtx<'a, 'db> {
                     .collect(),
             },
         };
-        Some(StructFieldProjection { pat, vars, index })
+        StructFieldProjection { pat, vars, index }
+    }
+
+    fn local_member_write(
+        &mut self,
+        write: &hir_ty::infer::MemberWrite<'db>,
+        span: Span<'db>,
+    ) -> Option<Vec<MonoStmt<'db>>> {
+        use hir_ty::infer::MemberWriteValue;
+        let db = self.driver.db;
+        let binding = self.expr(write.root)?;
+        let mut projections = Vec::new();
+        for field in &write.projections {
+            let adt = self.driver.adts.get(&field.adt)?.adt;
+            let receiver = self.normalize_body_ty(self.subst.apply_ty(db, field.receiver_ty));
+            let fields = field
+                .field_tys
+                .iter()
+                .map(|&ty| self.normalize_body_ty(self.subst.apply_ty(db, ty)));
+            projections.push(Self::struct_projection(
+                db,
+                adt,
+                field.field,
+                receiver,
+                fields,
+                span,
+            ));
+        }
+        let mut stmts = Vec::new();
+        let mut save = |label: &str, value: MonoExpr<'db>| {
+            let id = MonoId {
+                name: format!(
+                    "$member_{}_{}_{}",
+                    write.target.as_usize(),
+                    stmts.len(),
+                    label
+                ),
+                ty: value.ty,
+                span,
+            };
+            let reference = MonoExpr {
+                span,
+                ty: id.ty,
+                kind: MonoExprKind::Var(id.clone()),
+            };
+            stmts.push(MonoStmt {
+                span,
+                kind: MonoStmtKind::Let {
+                    mode: LetMode::Runtime,
+                    ty: Some(id.ty),
+                    id,
+                    init: Some(value),
+                },
+            });
+            reference
+        };
+        let value = match write.value {
+            MemberWriteValue::Plain(expr) => self.expr(expr)?,
+            MemberWriteValue::Compound { operator, old_leaf } => {
+                let mut old = binding.clone();
+                for field in &projections {
+                    old = self.struct_field_call(old, field.clone(), None, None, span)?;
+                }
+                let previous = self.member_operand.replace((old_leaf, save("old", old)));
+                let value = self.expr(operator);
+                self.member_operand = previous;
+                value?
+            }
+        };
+        let mut value = save("value", value);
+        // Preserve siblings from the root after the RHS has run.
+        let mut parents = vec![save("parent", binding.clone())];
+        for field in projections.split_last()?.1 {
+            let inner =
+                self.struct_field_call(parents.last()?.clone(), field.clone(), None, None, span)?;
+            parents.push(save("parent", inner));
+        }
+        for (parent, field) in parents.into_iter().zip(projections).rev() {
+            value = self.struct_field_call(parent, field, Some(value), None, span)?;
+        }
+        stmts.push(MonoStmt {
+            span,
+            kind: MonoStmtKind::Assign {
+                op: hir::ast::function::AssignOp::Plain,
+                lhs: binding,
+                rhs: value,
+            },
+        });
+        Some(stmts)
     }
 
     fn struct_storage_field_base(&self, lhs: Id<Expr<'db>>) -> Option<Id<Expr<'db>>> {

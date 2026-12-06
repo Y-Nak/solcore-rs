@@ -7,6 +7,7 @@ impl<'db> InferCtx<'db> {
         op: AssignOp,
         lhs: Id<Expr<'db>>,
         rhs: Id<Expr<'db>>,
+        compound_read: Option<Id<Expr<'db>>>,
     ) -> bool {
         let ExprKind::Field { base, .. } = body.exprs(self.db).get(lhs).kind else {
             return false;
@@ -15,7 +16,10 @@ impl<'db> InferCtx<'db> {
         if self.expr_resolutions.contains_key(&(body, lhs)) {
             return false;
         }
+        let path = (!self.is_contract_field_assign_target_expr(body, base))
+            .then(|| self.request_member_path(body, lhs));
         let field_ty = self.infer_expr(body, lhs);
+        let place = path.map(|path| self.resolve_member_target(body, path));
         if self.reject_mapping_value_write(body, lhs, rhs, field_ty.clone()) {
             return true;
         }
@@ -24,16 +28,8 @@ impl<'db> InferCtx<'db> {
         } else {
             self.infer_expr_expected(body, rhs, Some(field_ty));
         }
-        if !self.is_contract_field_assign_target_expr(body, base) {
-            self.emit_expr_error(
-                body,
-                lhs,
-                TypeckDiagnostic::Mismatch {
-                    span: self.expr_label_span(body, lhs),
-                    expected: "struct field of a contract storage variable".to_owned(),
-                    actual: "non-storage struct field assignment".to_owned(),
-                },
-            );
+        if let Some(place) = place {
+            self.record_member_write(body, lhs, place, rhs, compound_read);
             return true;
         }
         if let Some(hir_nameres::Resolution::Field(field)) =

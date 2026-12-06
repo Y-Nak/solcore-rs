@@ -139,15 +139,19 @@ impl<'db> InferCtx<'db> {
                 self.infer_expr(body, *expr);
                 self.unit()
             }
-            StmtKind::Assign { op, lhs, rhs }
-                if self.infer_struct_field_assign(body, *op, *lhs, *rhs) =>
-            {
+            StmtKind::Assign {
+                op,
+                lhs,
+                rhs,
+                compound_read,
+            } if self.infer_struct_field_assign(body, *op, *lhs, *rhs, *compound_read) => {
                 self.unit()
             }
             StmtKind::Assign {
                 op: AssignOp::Plain,
                 lhs,
                 rhs,
+                ..
             } => {
                 if !self.infer_storage_assign(body, *lhs, *rhs)
                     && !self.infer_memory_array_index_assign(body, *lhs, *rhs)
@@ -164,6 +168,7 @@ impl<'db> InferCtx<'db> {
                 op: AssignOp::Add | AssignOp::Sub | AssignOp::Mul | AssignOp::Div,
                 lhs,
                 rhs,
+                ..
             } if self.is_storage_index_expr(body, *lhs) => {
                 let lhs_ty = self.infer_expr(body, *lhs);
                 // `m[k] += v` means `m[k] = m[k] + v` through Add.add, but
@@ -192,6 +197,7 @@ impl<'db> InferCtx<'db> {
                     | AssignOp::Mod,
                 lhs,
                 rhs,
+                ..
             } if self.reject_calldata_array_index_assign(body, *lhs, *rhs) => self.unit(),
             StmtKind::Assign {
                 op:
@@ -205,6 +211,7 @@ impl<'db> InferCtx<'db> {
                     | AssignOp::Mod,
                 lhs,
                 rhs,
+                ..
             } => {
                 let lhs_ty = self.infer_expr(body, *lhs);
                 let rhs_ty = self.infer_expr(body, *rhs);

@@ -16,6 +16,7 @@ use std::{
 mod collections;
 mod generic;
 mod legacy_storage;
+mod member_write;
 mod struct_fields;
 
 use hir::{
@@ -1465,6 +1466,7 @@ enum LocalKey<'db> {
     Pat(FuncBody<'db>, Id<Pat<'db>>),
     /// A lambda's parameter.
     Param(FuncBody<'db>, u32),
+    Member(FuncBody<'db>, Id<Expr<'db>>, member_write::Temporary),
     /// The place an assignment to an index writes to, kept for the statement.
     Place(FuncBody<'db>, Id<Expr<'db>>),
     SavedBase(FuncBody<'db>, Id<Expr<'db>>),
@@ -2673,6 +2675,9 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
         let expr = body.exprs(db).get(id);
         let sem_ty = self.sem_ty(body, id)?;
         let ty = self.w.ty(sem_ty)?;
+        if let Some(old) = self.saved_member_leaf(body, id, &ty) {
+            return Ok(old);
+        }
         let resolution = self.resolution(body, id);
         match &expr.kind {
             ExprKind::Lit(LitKind::Number(text) | LitKind::Hex(text)) => {
@@ -3203,7 +3208,12 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                 },
             )),
             StmtKind::Expr(expr) => Ok(node("expr", vec![("e", self.expr(body, *expr)?)])),
-            StmtKind::Assign { op, lhs, rhs } => {
+            StmtKind::Assign { lhs, .. }
+                if let Some(write) = self.result.member_write(body, *lhs) =>
+            {
+                self.member_write(write)
+            }
+            StmtKind::Assign { op, lhs, rhs, .. } => {
                 let target = body.exprs(db).get(*lhs);
                 if let ExprKind::Index { base, .. } = &target.kind
                     && self.is_storage_index_expr(body, *base)
@@ -3285,27 +3295,7 @@ impl<'a, 'db> BodyWriter<'a, 'db> {
                     return Ok(node("sugar", members));
                 }
                 let value = self.expr(body, *rhs)?;
-                let mut members = match resolution {
-                    Some(hir_nameres::Resolution::Local(hir_nameres::LocalBinding::Let {
-                        body,
-                        stmt,
-                    })) => vec![("local", n(self.local(LocalKey::Let(body, stmt))))],
-                    Some(hir_nameres::Resolution::Local(hir_nameres::LocalBinding::Pattern {
-                        body,
-                        pat,
-                    })) => vec![("local", n(self.local(LocalKey::Pat(body, pat))))],
-                    Some(hir_nameres::Resolution::Param(param)) if param.body == self.root => {
-                        vec![("param", n(param.index.as_u32() as usize))]
-                    }
-                    Some(hir_nameres::Resolution::Param(param)) => vec![(
-                        "local",
-                        n(self.local(LocalKey::Param(param.body, param.index.as_u32()))),
-                    )],
-                    _ => return refuse("an assignment to a name that is not a local"),
-                };
-                members.push(("name", s(name)));
-                members.push(("value", value));
-                Ok(node("assign", members))
+                self.assign_binding(resolution, name, value)
             }
             StmtKind::Match { scrutinees, arms } => {
                 let scrutinees = scrutinees

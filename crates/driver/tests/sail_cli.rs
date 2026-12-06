@@ -51,6 +51,18 @@ fn minierc20_matches_golden_documents() {
 }
 
 #[test]
+fn lexical_member_writes_match_their_sail_document() {
+    let input =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sail/member_write/main.sol");
+    let docs = emit_sail_documents(&input);
+    assert_eq!(
+        docs["main.sail.json"],
+        include_str!("fixtures/sail/member_write/main.sail.json")
+    );
+    check_sail_documents(&docs, None);
+}
+
+#[test]
 fn constructor_argument_copy_keeps_assembly_bindings_distinct() {
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("main.sol");
