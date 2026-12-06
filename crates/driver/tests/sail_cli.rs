@@ -349,6 +349,57 @@ function concrete(x: Rep<word>) returns (Choice<word>) { return Generic.to(x); }
 }
 
 #[test]
+fn method_fields_evidence_retains_declared_arity_across_modules() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("types.sol"),
+        "pragma solcore;
+import * from std;
+import * from std.Generic;
+import * from std.ABIGeneric;
+export { Choice };
+type U = ();
+enum Choice { Empty, Present(U) }",
+    )
+    .unwrap();
+    let entry = dir.path().join("main.sol");
+    fs::write(
+        &entry,
+        "pragma solcore;
+import * from std;
+import * from std.dispatch;
+import { Choice } from types;
+function spelling() returns (string) { return MethodFields.methodFields(@Choice); }
+",
+    )
+    .unwrap();
+    let docs = emit_sail_documents(&entry);
+    let main: Value = serde_json::from_str(&docs["main.sail.json"]).unwrap();
+    let spelling = main["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "main:main.spelling")
+        .unwrap();
+    let evidence = &spelling["body"][0]["value"]["callee"]["evidence"];
+    assert_eq!(evidence["derived"], "MethodFields");
+    assert_eq!(
+        evidence["pred"],
+        serde_json::json!({
+            "trait":"std:dispatch.MethodFields", "main":{"adt":"main:types.Choice","args":[]}, "args":[]
+        })
+    );
+    let shape = &evidence["sub"][0];
+    assert_eq!(shape["impl"], "std:dispatch.impl#MethodFields<sum($0,$1)>");
+    assert_eq!(
+        shape["tyArgs"],
+        serde_json::json!([
+            {"builtin":"unit"}, {"adt":"std:dispatch.TupleValue","args":[{"builtin":"unit"}]}
+        ])
+    );
+}
+
+#[test]
 fn std_definitions_and_intrinsic_bodies_are_complete() {
     let doc: Value = serde_json::from_str(include_str!("fixtures/sail/std.sail.json")).unwrap();
     let refused: Vec<_> = ["adts", "traits", "impls", "functions", "contracts"]

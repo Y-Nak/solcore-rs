@@ -7,6 +7,17 @@ struct VariantAbiMethod<'a, 'db> {
     extra: Vec<Ty<'db>>,
 }
 
+impl DerivedAbiFamily {
+    fn name(self) -> &'static str {
+        match self {
+            Self::MethodFields => "MethodFields",
+            Self::Attribs => "ABIAttribs",
+            Self::Decode => "ABIDecode",
+            Self::Encode => "ABIEncode",
+        }
+    }
+}
+
 impl<'db> Driver<'db> {
     pub(super) fn specialize_derived_abi(
         &mut self,
@@ -21,11 +32,7 @@ impl<'db> Driver<'db> {
             return None;
         }
 
-        let family = match key.family {
-            DerivedAbiFamily::Attribs => "ABIAttribs",
-            DerivedAbiFamily::Decode => "ABIDecode",
-            DerivedAbiFamily::Encode => "ABIEncode",
-        };
+        let family = key.family.name();
         let PredKind::InClass {
             class: ClassId::User(class),
             ..
@@ -47,14 +54,15 @@ impl<'db> Driver<'db> {
         self.derived_abis.insert(key.clone(), name.clone());
         self.derived_abi_order.push(key.clone());
 
-        let variants = self.adts.get(&key.adt)?.adt.ctors(self.db).len() >= 2
+        let variants = key.family != DerivedAbiFamily::MethodFields
+            && self.adts.get(&key.adt)?.adt.ctors(self.db).len() >= 2
             && self.abi_visible_def(&key, "ABIEncode").is_some();
         let fun = if variants {
             self.build_variant_abi_function(&key, &name, span, depth)
         } else {
             match key.family {
-                DerivedAbiFamily::Attribs => {
-                    self.build_derived_abi_attribs_function(&key, &name, span, depth)
+                DerivedAbiFamily::Attribs | DerivedAbiFamily::MethodFields => {
+                    self.build_derived_abi_proxy_function(&key, &name, span, depth)
                 }
                 DerivedAbiFamily::Decode => {
                     self.build_derived_abi_decode_function(&key, &name, span, depth)
@@ -81,7 +89,7 @@ impl<'db> Driver<'db> {
         Some(name)
     }
 
-    fn build_derived_abi_attribs_function(
+    fn build_derived_abi_proxy_function(
         &mut self,
         key: &DerivedAbiKey<'db>,
         name: &str,
@@ -96,7 +104,12 @@ impl<'db> Driver<'db> {
         else {
             return None;
         };
-        if !args.is_empty() || !matches!(key.method.as_str(), "headSize" | "isStatic") {
+        if !args.is_empty()
+            || !matches!(
+                key.method.as_str(),
+                "headSize" | "isStatic" | "methodFields"
+            )
+        {
             return None;
         }
         if key.word_reader.is_some() {
@@ -117,7 +130,6 @@ impl<'db> Driver<'db> {
             return None;
         }
         let adt_info = self.adts.get(&key.adt)?.clone();
-        let generic = self.resolve_generic_instance(&adt_info, *main)?;
         let TyKind::Function { params, ret } =
             strip_comptime_ty(self.db, key.target_ty).kind(self.db)
         else {
@@ -136,16 +148,29 @@ impl<'db> Driver<'db> {
         if proxy_args.as_slice() != [*main] {
             return None;
         }
-        let proxy_rep = Ty::named(self.db, *proxy_ctor, vec![generic.rep]);
-        let delegated_pred =
-            Pred::in_class(self.db, ClassId::User(*class), generic.rep, Vec::new());
+        let (representation, evidence) = if key.family == DerivedAbiFamily::MethodFields {
+            let [proof] = key.sub_evidence.as_slice() else {
+                return None;
+            };
+            let predicate = self.dictionary_predicate(proof)?;
+            let PredKind::InClass { main: shape, .. } = predicate.kind(self.db) else {
+                return None;
+            };
+            (*shape, proof.clone())
+        } else {
+            let representation = self.resolve_generic_instance(&adt_info, *main)?.rep;
+            let delegated = Pred::in_class(self.db, ClassId::User(*class), representation, vec![]);
+            let givens = main_args
+                .iter()
+                .map(|arg| Pred::in_class(self.db, ClassId::User(*class), *arg, vec![]))
+                .collect();
+            (
+                representation,
+                self.solve_derived_abi_pred_with_givens(key, delegated, givens, Some(span))?,
+            )
+        };
+        let proxy_rep = Ty::named(self.db, *proxy_ctor, vec![representation]);
         let delegated_ty = Ty::function(self.db, vec![proxy_rep], *ret);
-        let givens = main_args
-            .iter()
-            .map(|arg| Pred::in_class(self.db, ClassId::User(*class), *arg, Vec::new()))
-            .collect();
-        let evidence =
-            self.solve_derived_abi_pred_with_givens(key, delegated_pred, givens, Some(span))?;
         let delegated =
             self.resolve_class_method_call(&key.method, evidence, delegated_ty, span, depth + 1)?;
 
@@ -158,7 +183,7 @@ impl<'db> Driver<'db> {
         let proxy = MonoExpr {
             span,
             ty: MonoTy::new_unchecked(proxy_rep),
-            kind: MonoExprKind::Proxy(MonoTy::new_unchecked(generic.rep)),
+            kind: MonoExprKind::Proxy(MonoTy::new_unchecked(representation)),
         };
         let call = MonoExpr {
             span,
@@ -176,7 +201,7 @@ impl<'db> Driver<'db> {
         Some(MonoFunction {
             origin: MonoFunctionOrigin::DerivedGeneric {
                 adt: key.adt,
-                method: format!("ABIAttribs.{}", key.method),
+                method: format!("{}.{}", key.family.name(), key.method),
             },
             source: None,
             shadowed_top_level: None,
@@ -495,6 +520,7 @@ impl<'db> Driver<'db> {
         }
         for arg in args {
             match key.family {
+                DerivedAbiFamily::MethodFields => return None,
                 DerivedAbiFamily::Attribs => {
                     givens.push(Pred::in_class(self.db, *class, *arg, vec![]))
                 }
@@ -805,6 +831,7 @@ impl<'db> Driver<'db> {
             span,
         );
         let body = match key.family {
+            DerivedAbiFamily::MethodFields => return None,
             DerivedAbiFamily::Attribs => match key.method.as_str() {
                 "isStatic" => vec![abi_return(is_static, span)],
                 "headSize" => vec![MonoStmt {
@@ -1012,15 +1039,7 @@ impl<'db> Driver<'db> {
         Some(MonoFunction {
             origin: MonoFunctionOrigin::DerivedGeneric {
                 adt: key.adt,
-                method: format!(
-                    "{}.{}",
-                    match key.family {
-                        DerivedAbiFamily::Attribs => "ABIAttribs",
-                        DerivedAbiFamily::Encode => "ABIEncode",
-                        DerivedAbiFamily::Decode => "ABIDecode",
-                    },
-                    key.method
-                ),
+                method: format!("{}.{}", key.family.name(), key.method),
             },
             source: None,
             shadowed_top_level: None,

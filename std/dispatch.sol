@@ -12,6 +12,8 @@ export {
     Fallback(*),
     Method(*),
     MethodLevelCallvalueCheck,
+    MethodFields,
+    MethodElement,
     NonPayable,
     Payable,
     RunContract,
@@ -216,9 +218,73 @@ default impl<a, rep> SigString<a> where a: Generic<rep>, rep: SigString {
     }
 }
 
-impl<name, f, args, rets, payability> SigString<Method<name, payability, args, rets, f>> where f: invokable<args, rets>, name: SigString, args: SigString, rets: SigString {
+// Method argument spelling has access to constructor field lists. Variant
+// tag hashing continues to use SigString over the original Generic values.
+trait MethodFields<t> {
+    function methodFields(p: Proxy<t>) returns (string);
+}
+
+default impl<t> MethodFields<t> where t: SigString {
+    function methodFields(p: Proxy<t>) returns (string) {
+        return SigString.sigStr(p);
+    }
+}
+
+impl<a, b> MethodFields<(a, b)> where a: MethodFields, b: MethodFields {
+    function methodFields(p: Proxy<(a, b)>) returns (string) {
+        return MethodFields.methodFields(@a) + "," + MethodFields.methodFields(@b);
+    }
+}
+
+impl<a, b> MethodFields<sum<a, b>> where a: MethodFields, b: MethodFields {
+    function methodFields(p: Proxy<sum<a, b>>) returns (string) {
+        return "sum(" + MethodFields.methodFields(@a) + "," + MethodFields.methodFields(@b) + ")";
+    }
+}
+
+impl<t> MethodFields<TupleValue<t>> where t: MethodFields {
+    function methodFields(p: Proxy<TupleValue<t>>) returns (string) {
+        return "(" + MethodFields.methodFields(@t) + ")";
+    }
+}
+
+trait MethodElement<t> {
+    function methodElement(p: Proxy<t>) returns (string);
+}
+
+default impl<t> MethodElement<t> where t: MethodFields {
+    function methodElement(p: Proxy<t>) returns (string) {
+        return MethodFields.methodFields(p);
+    }
+}
+
+impl MethodElement<()> {
+    function methodElement(p: Proxy<()>) returns (string) {
+        return "()";
+    }
+}
+
+impl<a, b> MethodElement<(a, b)> where a: MethodFields, b: MethodFields {
+    function methodElement(p: Proxy<(a, b)>) returns (string) {
+        return "(" + MethodFields.methodFields(p) + ")";
+    }
+}
+
+impl<t> MethodFields<calldata<array<t>>> where t: MethodElement {
+    function methodFields(p: Proxy<calldata<array<t>>>) returns (string) {
+        return MethodElement.methodElement(@t) + "[]";
+    }
+}
+
+impl<t> MethodFields<memory<DynArray<t>>> where t: MethodElement {
+    function methodFields(p: Proxy<memory<DynArray<t>>>) returns (string) {
+        return MethodElement.methodElement(@t) + "[]";
+    }
+}
+
+impl<name, f, args, rets, payability> SigString<Method<name, payability, args, rets, f>> where f: invokable<args, rets>, name: SigString, args: MethodFields, rets: SigString {
     function sigStr(x: Proxy<Method<name, payability, args, rets, f>>) returns (string) {
-        return sigStr(@name) + "(" + sigStr(@args) + ")";
+        return sigStr(@name) + "(" + MethodFields.methodFields(@args) + ")";
     }
 }
 
@@ -229,10 +295,10 @@ trait Selector<ty> {
 // Computes the selector hash for a given method
 // this is a class with a single instance since it made some of the downstream definitions a bit cleaner to define
 // NOTE: for efficiency purposes this leaves dirty data past the end of the free memory pointer
-impl<name, payability, args, rets, fn> Selector<Method<name, payability, args, rets, fn>> where name: SigString, args: SigString {
+impl<name, payability, args, rets, fn> Selector<Method<name, payability, args, rets, fn>> where name: SigString, args: MethodFields {
     function compute(prx: Proxy<Method<name, payability, args, rets, fn>>) returns (bytes4) {
         // let hash : word = keccakLit(sigStr(prx));
-        let hash = keccakLit(sigStr(@name) + "(" + sigStr(@args) + ")");
+        let hash = keccakLit(sigStr(@name) + "(" + MethodFields.methodFields(@args) + ")");
         return firstBytes4(hash);
     }
 }

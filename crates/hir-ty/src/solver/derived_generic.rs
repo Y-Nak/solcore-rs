@@ -405,6 +405,74 @@ pub(super) fn derived_generic_plan_with_resolutions<'db>(
     }
 }
 
+/// Signature-only structure. A constructor or a metadata query need not import
+/// dispatch to distinguish a written empty tuple from an empty field list.
+pub(crate) enum MethodFieldsShape<'db> {
+    Native(Ty<'db>),
+    WrittenUnit,
+    Product(Vec<Self>),
+    Sum(Box<Self>, Box<Self>),
+}
+
+impl<'db> DerivedGenericPlan<'db> {
+    /// Constructor arms retain declaration arity even when two Generic payloads
+    /// are both unit. Mark written fields before substituting type parameters.
+    pub(crate) fn method_fields_shape(&self, db: &'db dyn Db) -> MethodFieldsShape<'db> {
+        let mut arms = self.from_arms.iter().rev().map(|arm| {
+            if arm.field_count == 0 {
+                MethodFieldsShape::Native(Ty::unit(db))
+            } else {
+                MethodFieldsShape::declared_field(db, arm.product_rep)
+            }
+        });
+        let last = arms
+            .next()
+            .unwrap_or_else(|| MethodFieldsShape::Native(Ty::unit(db)));
+        arms.fold(last, |right, left| {
+            MethodFieldsShape::Sum(Box::new(left), Box::new(right))
+        })
+    }
+}
+
+impl<'db> MethodFieldsShape<'db> {
+    fn declared_field(db: &'db dyn Db, ty: Ty<'db>) -> Self {
+        use crate::contract::unit_values::{is_unit, product_fields};
+        if is_unit(db, ty) {
+            Self::WrittenUnit
+        } else if let Some(fields) = product_fields(db, ty) {
+            Self::Product(
+                fields
+                    .iter()
+                    .map(|field| Self::declared_field(db, *field))
+                    .collect(),
+            )
+        } else {
+            Self::Native(ty)
+        }
+    }
+
+    pub(super) fn into_ty(self, db: &'db dyn Db) -> Option<Ty<'db>> {
+        match self {
+            Self::Native(ty) => Some(ty),
+            Self::WrittenUnit => {
+                crate::contract::std_abi::StdAbiType::TupleValue.ty(db, vec![Ty::unit(db)])
+            }
+            Self::Product(fields) => Some(crate::lower::product_ty(
+                db,
+                fields
+                    .into_iter()
+                    .map(|f| f.into_ty(db))
+                    .collect::<Option<Vec<_>>>()?,
+            )),
+            Self::Sum(left, right) => Some(Ty::named(
+                db,
+                TyCtor::Builtin(crate::BuiltinTyCtor::Sum),
+                vec![left.into_ty(db)?, right.into_ty(db)?],
+            )),
+        }
+    }
+}
+
 fn generic_sum_wrapping(index: usize, total: usize) -> (u32, bool) {
     if total <= 1 {
         return (0, false);

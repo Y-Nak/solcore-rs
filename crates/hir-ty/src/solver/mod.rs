@@ -105,6 +105,7 @@ pub(crate) use derived_class::class_derivation_diagnostics;
 pub use derived_class::derived_class_plans;
 use derived_class::derived_class_plans_with_resolutions;
 use derived_class::derived_class_target_span;
+pub(crate) use derived_generic::MethodFieldsShape;
 pub use derived_generic::{
     derived_generic_instance_plan, derived_generic_plan, generic_derivation_diagnostics,
 };
@@ -302,6 +303,11 @@ pub enum DerivedClauseKind<'db> {
     /// Automatically derived `Generic` instance.
     Generic {
         /// ADT whose `Generic` instance was synthesized.
+        adt: DefId<'db>,
+    },
+    /// Method spelling delegated to the signature shape of the declared fields.
+    MethodFields {
+        /// Nominal type whose declaration supplies the field lists.
         adt: DefId<'db>,
     },
     /// Concrete `T:ABIAttribs` instance backed by `T`'s Generic representation.

@@ -15,6 +15,15 @@ enum Name {
     TupleValue,
     AbiTuple,
     SigString,
+    MethodFields,
+    MethodElement,
+    Proxy,
+    ProxyValue,
+    Memory,
+    MemoryCtor,
+    Bytes,
+    MemoryWordReader,
+    Decode,
     String,
     Word,
     Payable,
@@ -32,6 +41,13 @@ impl Name {
             Self::TupleValue => "TupleValue",
             Self::AbiTuple => "ABITuple",
             Self::SigString => "SigString",
+            Self::MethodFields => "MethodFields",
+            Self::MethodElement => "MethodElement",
+            Self::Proxy | Self::ProxyValue => "Proxy",
+            Self::Memory | Self::MemoryCtor => "memory",
+            Self::Bytes => "bytes",
+            Self::MemoryWordReader => "MemoryWordReader",
+            Self::Decode => "abi_decode",
             Self::String => "string",
             Self::Word => "word",
             Self::Payable => "Payable",
@@ -50,6 +66,18 @@ impl Name {
             (Self::Exec, Resolution::ClassMethod { class, name }) if name == "exec" => {
                 (*class, "dispatch", "RunContract")
             }
+            (Self::ProxyValue | Self::MemoryCtor, Resolution::Ctor { ty, index })
+                if index.as_u32() == 0 =>
+            {
+                (*ty, "std", self.text())
+            }
+            (
+                Self::Decode,
+                Resolution::Def {
+                    def,
+                    kind: DefResolutionKind::Function,
+                },
+            ) => (*def, "std", self.text()),
             (Self::Method | Self::Contract | Self::Fallback, Resolution::Ctor { ty, index })
                 if index.as_u32() == 0 =>
             {
@@ -67,14 +95,19 @@ impl Name {
                 return true;
             }
             (
-                Self::SigString | Self::RunContract,
+                Self::SigString | Self::RunContract | Self::MethodFields | Self::MethodElement,
                 Resolution::Def {
                     def,
                     kind: DefResolutionKind::Class,
                 },
             ) => (*def, "dispatch", self.text()),
             (
-                Self::AbiTuple | Self::String,
+                Self::AbiTuple
+                | Self::String
+                | Self::Proxy
+                | Self::Memory
+                | Self::Bytes
+                | Self::MemoryWordReader,
                 Resolution::Def {
                     def,
                     kind: DefResolutionKind::Adt,
@@ -108,7 +141,7 @@ fn generated_resolution<'db>(
     let mut b = BodyBuilder::new(db, span);
     let ty = named_ty(db, span, name.text(), Vec::new());
     let (expr, occurrence) = match name {
-        Name::Method | Name::Contract | Name::Fallback => {
+        Name::Method | Name::Contract | Name::Fallback | Name::MemoryCtor | Name::Decode => {
             let callee = b.ident(name.text());
             let call = b.alloc_expr(ExprKind::Call {
                 callee,
@@ -116,7 +149,7 @@ fn generated_resolution<'db>(
             });
             (call, Some(callee))
         }
-        Name::DefaultFallback => {
+        Name::DefaultFallback | Name::ProxyValue => {
             let e = b.ident(name.text());
             (e, Some(e))
         }
@@ -204,10 +237,14 @@ fn matches_binding<'db>(
                 | Name::NonPayable
                 | Name::Word
                 | Name::String
+                | Name::Proxy
+                | Name::Memory
+                | Name::Bytes
+                | Name::MemoryWordReader
         )
     {
         let arity = match name {
-            Name::TupleValue | Name::AbiTuple => 1,
+            Name::TupleValue | Name::AbiTuple | Name::Proxy | Name::Memory => 1,
             _ => 0,
         };
         let args = (0..arity).map(|i| Ty::bound(db, i)).collect::<Vec<_>>();
@@ -285,9 +322,14 @@ fn wrong_binding<'db>(
         let import_env = module_env(db, id);
         let leaf = name.text().split('.').next()?;
         let namespace = match name {
-            Name::Method | Name::Contract | Name::Fallback | Name::DefaultFallback | Name::Exec => {
-                nameres::Namespace::Term
-            }
+            Name::Method
+            | Name::Contract
+            | Name::Fallback
+            | Name::DefaultFallback
+            | Name::Exec
+            | Name::ProxyValue
+            | Name::MemoryCtor
+            | Name::Decode => nameres::Namespace::Term,
             _ => nameres::Namespace::Type,
         };
         if import_env.diagnostics.iter().any(|diagnostic| {
@@ -324,7 +366,14 @@ pub(crate) fn diagnostics<'db>(
     use Name::*;
     let mut diagnostics = Vec::new();
     let mut check = |owner, span, name: Name| {
-        if let Some(other) = wrong_binding(db, module, owner, name) {
+        let term = match name {
+            Proxy => Some(ProxyValue),
+            Memory => Some(MemoryCtor),
+            _ => None,
+        };
+        if let Some(other) = wrong_binding(db, module, owner, name)
+            .or_else(|| term.and_then(|term| wrong_binding(db, module, owner, term)))
+        {
             diagnostics.push(
                 Diagnostic::error(format!(
                     "generated contract code resolves `{}` to a different definition",
@@ -369,9 +418,9 @@ pub(crate) fn diagnostics<'db>(
                         .contract_deployment_main(db, contract_def)
                         .is_some() =>
             {
-                // Proxy, memory, bytes, MemoryWordReader and abi_decode are also
-                // used here. The source-defined constructor decoder relies on all five.
-                check(scope, span, Word);
+                for name in [Word, Proxy, Memory, Bytes, MemoryWordReader, Decode] {
+                    check(scope, span, name);
+                }
                 let fields = wire_fields(
                     db,
                     f.def_id_value(db),
@@ -390,8 +439,20 @@ pub(crate) fn diagnostics<'db>(
             FuncKind::Function
                 if generated && sig.public.is_some() && ident_text(db, &sig.name) != "fallback" =>
             {
-                for name in [SigString, String] {
+                for name in [SigString, String, MethodFields] {
                     check(None, span, name);
+                }
+                // Only an array contributes the literal [] to the signature, including
+                // one nested in a nominal field that has no JSON components.
+                if wrong_binding(db, module, None, MethodElement).is_some()
+                    && crate::contract_dispatch_surface(db, module, contract)
+                        .methods
+                        .iter()
+                        .any(|method| {
+                            method.def == f.def_id_value(db) && method.signature.contains("[]")
+                        })
+                {
+                    check(None, span, MethodElement);
                 }
                 check(scope, span, Method);
                 if wrong_binding(db, module, scope, TupleValue).is_some() {

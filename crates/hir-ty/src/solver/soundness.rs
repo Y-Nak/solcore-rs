@@ -1,4 +1,5 @@
 use super::*;
+use crate::contract::std_abi::AbiClass;
 
 #[salsa::tracked(returns(ref))]
 pub fn instance_soundness_diagnostics<'db>(
@@ -39,6 +40,11 @@ pub fn instance_soundness_diagnostics<'db>(
             .collect::<Vec<_>>();
     let mut prior_heads = imported_non_default_heads(db, module, facts.module, &facts.imports);
     add_builtin_str_heads(db, &mut prior_heads);
+    if facts.instances.iter().any(|fact| {
+        matches!(fact.class(db), Some(ClassId::User(class)) if AbiClass::from_def(db, class) == Some(AbiClass::MethodFields))
+    }) {
+        add_derived_method_fields_heads(db, trait_env, &mut prior_heads);
+    }
     let mut prior_defaults = imported_default_heads(db, module, &facts.imports);
     for fact in &facts.instances {
         check_instance_locality(db, module, fact, &mut diagnostics);
@@ -290,6 +296,32 @@ fn check_overlapping_default<'db>(
         });
     }
     priors.push(head);
+}
+
+fn add_derived_method_fields_heads<'db>(
+    db: &'db dyn Db,
+    env: TraitEnvId<'db>,
+    heads: &mut FxHashMap<ClassId<'db>, Vec<InstanceHead<'db>>>,
+) {
+    for clause in env.clauses_ref(db) {
+        let ClauseOrigin::Derived(DerivedClauseKind::MethodFields { adt }) = clause.origin else {
+            continue;
+        };
+        let PredKind::InClass { class, .. } = clause.head.kind(db) else {
+            continue;
+        };
+        let source = parse_file_to_hir(db, adt.file(db)).module(db);
+        let span = source.items(db).iter().find_map(|item| match item {
+            Item::AdtDef(def) if def.def_id_value(db) == adt => {
+                Some(LabelSpan::from_span(db, def.name_elem(db).span(db)))
+            }
+            _ => None,
+        });
+        heads.entry(*class).or_default().push(InstanceHead {
+            pred: clause.head,
+            span,
+        });
+    }
 }
 
 fn add_builtin_str_heads<'db>(

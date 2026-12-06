@@ -24,7 +24,13 @@ an inner ABI tuple. A bare `()` argument or tuple component denotes the empty
 ABI tuple and occupies zero bytes. A sole `returns (())` retains zero outputs.
 Arrays of unit use `()[]`. A calldata array of product elements with a bare
 unit component currently requires writing that component as `TupleValue<()>`.
-The structural ABI of derived user types retains its existing field spelling.
+Method signatures spell a declared unit field (including a type alias for unit)
+as `()`. A constructor with no fields contributes an empty string. The branches
+`A` and `B(())` contribute `sum(,())`. This rule applies through nested user types
+and array elements. A polymorphic method descriptor takes `MethodFields` evidence
+for its argument product. Concrete scalar arguments inherit their `SigString`
+spelling through the default impl. Variant tags and value codecs use the original
+Generic representation.
 
 ## Integer types and checked arithmetic
 

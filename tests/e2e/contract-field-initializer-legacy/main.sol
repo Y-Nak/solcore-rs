@@ -1,18 +1,8 @@
 pragma solcore;
-enum Proxy<t> {
-    Proxy
-}
-enum memory<t> {
-    memory(word)
-}
-enum bytes {}
-enum MemoryWordReader {}
-function abi_decode(s: memory<bytes>, ty: Proxy<word>, r: Proxy<MemoryWordReader>) returns (word) {
-    return 9;
-}
+import * from std;
 
-// A local decoder exercises the bare-word storage lowering without std imports.
-// #[deploy(0x) -> success]
+// Decode the last result word from the deployment suffix.
+// #[deploy(0x0000000000000000000000000000000000000000000000000000000000000009) -> success]
 // #[raw(0x, label = "field, earlier read, constructor argument") -> success(0x000000000000000000000000000000000000000000000000000000000000001100000000000000000000000000000000000000000000000000000000000000110000000000000000000000000000000000000000000000000000000000000009)]
 contract C {
     x: word = 17;

@@ -278,6 +278,24 @@ impl<'db> Driver<'db> {
                 )
             }
             Evidence::Derived {
+                kind: DerivedClauseKind::MethodFields { adt },
+                pred,
+                sub_evidence,
+                ..
+            } => self.specialize_derived_abi(
+                DerivedAbiKey {
+                    adt,
+                    family: DerivedAbiFamily::MethodFields,
+                    word_reader: None,
+                    method: method.to_owned(),
+                    pred,
+                    target_ty,
+                    sub_evidence,
+                },
+                call_span,
+                depth,
+            ),
+            Evidence::Derived {
                 kind: DerivedClauseKind::AbiAttribs { adt },
                 pred,
                 sub_evidence,

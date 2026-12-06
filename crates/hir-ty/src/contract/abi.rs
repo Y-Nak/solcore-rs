@@ -654,10 +654,10 @@ fn canonical_memory_array_element<'db>(
     Ok(Some(*element))
 }
 
-/// Mirrors the final `SigString` produced by the target standard library.
+/// Mirrors the standard library's `MethodFields` signature spelling.
 /// Products are comma-joined without adding a tuple wrapper, sums retain their
 /// explicit `sum(l,r)` wrapper, and automatically derived ADTs recurse through
-/// their compiler-owned `Generic` representation.
+/// the signature shape of their declared constructor fields.
 fn generic_sig_string<'db>(
     db: &'db dyn Db,
     ty: Ty<'db>,
@@ -849,15 +849,47 @@ fn compiler_owned_generic_sig_string<'db>(
             "{name} (compiler-owned ABIAttribs and ABIDecode evidence is not visible from the contract module; import the module that defines it)"
         ));
     }
-    let rep = substitute_bound_tys(db, plan.rep, args);
-
     adt_stack.push(concrete);
     let result = args
         .iter()
         .try_for_each(|arg| generic_sig_string(db, *arg, adt_stack, abi_evidence).map(|_| ()))
-        .and_then(|()| generic_sig_string(db, rep, adt_stack, abi_evidence));
+        .and_then(|()| {
+            method_shape_signature(
+                db,
+                plan.method_fields_shape(db),
+                args,
+                adt_stack,
+                abi_evidence,
+            )
+        });
     adt_stack.pop();
     result
+}
+
+fn method_shape_signature<'db>(
+    db: &'db dyn Db,
+    shape: crate::solver::MethodFieldsShape<'db>,
+    args: &[Ty<'db>],
+    adt_stack: &mut AbiAdtStack<'db>,
+    abi_evidence: &AbiAdtEvidence<'db>,
+) -> Result<String, String> {
+    use crate::solver::MethodFieldsShape as Shape;
+    let mut signature = |shape| method_shape_signature(db, shape, args, adt_stack, abi_evidence);
+    match shape {
+        Shape::Native(ty) => generic_sig_string(
+            db,
+            substitute_bound_tys(db, ty, args),
+            adt_stack,
+            abi_evidence,
+        ),
+        Shape::WrittenUnit => Ok("()".to_owned()),
+        Shape::Product(fields) => fields
+            .into_iter()
+            .map(signature)
+            .collect::<Result<Vec<_>, _>>()
+            .map(|fields| fields.join(",")),
+        Shape::Sum(left, right) => Ok(format!("sum({},{})", signature(*left)?, signature(*right)?)),
+    }
 }
 
 fn visible_generic_class<'db>(db: &'db dyn Db, module: Module<'db>) -> Option<DefId<'db>> {

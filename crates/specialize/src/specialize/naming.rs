@@ -415,6 +415,10 @@ fn hash_derived_kind<'db>(
             0u8.hash(state);
             hash_def_id(db, *adt, state);
         }
+        DerivedClauseKind::MethodFields { adt } => {
+            9u8.hash(state);
+            hash_def_id(db, *adt, state);
+        }
         DerivedClauseKind::AbiAttribs { adt } => {
             3u8.hash(state);
             hash_def_id(db, *adt, state);

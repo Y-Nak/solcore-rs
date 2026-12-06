@@ -76,6 +76,8 @@ pub(crate) enum AbiClass {
     Generic,
     SigString,
     TypeString,
+    MethodFields,
+    MethodElement,
     Attribs,
     ElementAttribs,
     Encode,
@@ -88,6 +90,8 @@ impl AbiClass {
             Self::Generic => "Generic",
             Self::SigString => "SigString",
             Self::TypeString => "ABITypeString",
+            Self::MethodFields => "MethodFields",
+            Self::MethodElement => "MethodElement",
             Self::Attribs => "ABIAttribs",
             Self::ElementAttribs => "ABIElementAttribs",
             Self::Encode => "ABIEncode",
@@ -98,15 +102,23 @@ impl AbiClass {
     fn module(self) -> StdAbiModule {
         match self {
             Self::Generic => StdAbiModule::Generic,
-            Self::SigString | Self::TypeString => StdAbiModule::Dispatch,
+            Self::SigString | Self::TypeString | Self::MethodFields | Self::MethodElement => {
+                StdAbiModule::Dispatch
+            }
             Self::Attribs | Self::ElementAttribs | Self::Encode | Self::Decode => StdAbiModule::Std,
         }
+    }
+
+    pub(crate) fn def(self, db: &dyn Db) -> Option<DefId<'_>> {
+        self.module().find_def(db, self.name(), DefKind::Class)
     }
 
     pub(crate) fn evidence_role(self) -> Option<AbiEvidenceRole> {
         match self {
             Self::Generic => None,
-            Self::SigString | Self::TypeString => Some(AbiEvidenceRole::Signature),
+            Self::SigString | Self::TypeString | Self::MethodFields | Self::MethodElement => {
+                Some(AbiEvidenceRole::Signature)
+            }
             Self::Attribs | Self::ElementAttribs | Self::Encode | Self::Decode => {
                 Some(AbiEvidenceRole::Codec)
             }
@@ -128,6 +140,8 @@ impl AbiClass {
             Self::Generic,
             Self::SigString,
             Self::TypeString,
+            Self::MethodFields,
+            Self::MethodElement,
             Self::Attribs,
             Self::ElementAttribs,
             Self::Encode,

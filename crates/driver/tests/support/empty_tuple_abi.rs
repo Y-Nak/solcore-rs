@@ -60,3 +60,13 @@ fn empty_lists_and_zero_byte_values_have_distinct_json_shapes() {
     assert_eq!(method("units")["inputs"][0]["type"], "tuple[]");
     assert_eq!(method("units")["inputs"][0]["components"], json!([]));
 }
+
+#[test]
+fn nominal_constructor_fields_do_not_require_a_dispatch_import() {
+    let abi = emit_abi("abi-method-fields-constructor", "C");
+    assert_eq!(abi[0]["type"], "constructor");
+    assert_eq!(
+        abi[0]["inputs"],
+        json!([{"internalType":"Row","name":"row","type":"Row"}])
+    );
+}

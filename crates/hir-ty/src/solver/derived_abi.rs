@@ -436,6 +436,18 @@ pub(super) fn push_derived_abi_clauses<'db>(
         params.clone(),
     );
 
+    if let Some(class) = crate::contract::std_abi::AbiClass::MethodFields.def(db)
+        && let Some(shape) = plan.method_fields_shape(db).into_ty(db)
+    {
+        let method_fields = |ty| Pred::in_class(db, ClassId::User(class), ty, vec![]);
+        clauses.push(ProgramClause {
+            binder_count: info.type_vars.len() as u32,
+            head: method_fields(main),
+            conditions: vec![method_fields(shape)],
+            origin: ClauseOrigin::Derived(DerivedClauseKind::MethodFields { adt }),
+        });
+    }
+
     clauses.push(ProgramClause {
         binder_count: info.type_vars.len() as u32,
         head: Pred::in_class(db, ClassId::User(source.abi_attribs), main, Vec::new()),

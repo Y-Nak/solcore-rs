@@ -3352,6 +3352,7 @@ fn collect_yul_functions<'db>(db: &'db dyn Db, stmts: &[YulStmt<'db>], out: &mut
 fn derived_kind(kind: &DerivedClauseKind<'_>) -> &'static str {
     match kind {
         DerivedClauseKind::Generic { .. } => "Generic",
+        DerivedClauseKind::MethodFields { .. } => "MethodFields",
         DerivedClauseKind::AbiAttribs { .. } => "AbiAttribs",
         DerivedClauseKind::AbiEncode { .. } => "AbiEncode",
         DerivedClauseKind::AbiDecode { .. } => "AbiDecode",
