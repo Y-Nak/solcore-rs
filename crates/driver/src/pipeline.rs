@@ -8,7 +8,7 @@ use crate::{
     db::DriverDb,
     diagnostics::{apply_warning_policy, render_diagnostics},
     emit::{
-        BackendFailure, maybe_emit_abi_outputs, maybe_emit_backend_outputs,
+        BackendFailure, backend_requested, maybe_emit_abi_outputs, maybe_emit_backend_outputs,
         maybe_emit_sail_outputs, sail_documents,
     },
     modules::load_reachable_modules,
@@ -171,6 +171,23 @@ pub(crate) fn run_compiler() {
         eprint!("{}", render_diagnostics(&db, &diagnostics, &args));
     }
     if !has_errors {
+        // The compile-time evaluator runs for every output. When no backend
+        // runs it, the specializer runs here for its diagnostics alone,
+        // before anything is written; its program is discarded.
+        if !backend_requested(&args) {
+            let mut diagnostics =
+                compiler::check_specialization(&db, entry_file, args.specialize_options);
+            apply_warning_policy(&mut diagnostics, args.warning_policy);
+            if !diagnostics.is_empty() {
+                eprint!("{}", render_diagnostics(&db, &diagnostics, &args));
+            }
+            if diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.level == DiagnosticLevel::Error)
+            {
+                std::process::exit(1);
+            }
+        }
         if let Some(build) = proof_build {
             match sail_documents(&db, entry_file, &args).and_then(|docs| build.run(docs)) {
                 Ok(code) => std::process::exit(code),

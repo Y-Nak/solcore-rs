@@ -63,9 +63,29 @@ fn comptime_assignments_are_checked_before_emission() {
     );
 }
 
+/// What the compile-time evaluator refuses is reported by every output, the
+/// checks alone included, at the same positions as the backends, and nothing
+/// is written.
+#[test]
+fn comptime_evaluation_refusals_are_reported_for_every_output() {
+    for fixture in [
+        "comptime/ct_asm_ret",
+        "comptime/ct_memory_read_runtime",
+        "comptime/ct_overloaded_bad",
+        "hull/comptime_call_not_evaluated",
+    ] {
+        let checked = check_fixture_before_emission(fixture);
+        assert!(checked.contains("error[SC0409]"), "{fixture}: {checked}");
+    }
+}
+
 fn check_before_emission(fixture: &str) -> String {
+    check_fixture_before_emission(&format!("typeck/{fixture}"))
+}
+
+fn check_fixture_before_emission(fixture: &str) -> String {
     let input = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../uitest/tests/fixtures/typeck")
+        .join("../uitest/tests/fixtures")
         .join(fixture)
         .join("main.sol");
     let out = tempfile::tempdir().unwrap();
