@@ -15,8 +15,15 @@ require «solcore-lean» from run_io do
 lean_lib StdProofs where
   globs := #[.andSubmodules `StdProofs]
 
+/-- The documents the generated loader reads: an input of each of its modules, so that a
+changed document rebuilds them. -/
+input_dir solcoreDocuments where
+  path := ".solcore/Sol"
+  filter := .extension "json"
+
 -- The generated loader; `solcore prove` writes it.
 @[default_target]
 lean_lib Sol where
   srcDir := ".solcore"
   globs := #[.submodules `Sol]
+  needs := #[solcoreDocuments]
