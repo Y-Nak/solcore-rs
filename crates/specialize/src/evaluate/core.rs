@@ -512,6 +512,16 @@ impl<'db> Evaluator<'db> {
                     .then_some(name.clone())
             }))
             .collect::<CEnv>();
+        // A function with `comptime` or erased parameters evaluated without
+        // their values is a template: its calls run in inlined bodies and in
+        // clones. What its own evaluation raises counts only if it survives
+        // dead-function elimination, like a lifted lambda's merge failures.
+        let template = initial_env.is_empty()
+            && function.params.iter().any(|param| {
+                param_is_comptime(self.db, param)
+                    || super::erasure::ty_needs_erasure(self.db, param.ty.ty())
+            });
+        let first = self.diagnostics.len();
         let context = self.enter_join_context();
         let (_, _, mut body) = self.eval_stmts(
             &type_reg,
@@ -522,6 +532,14 @@ impl<'db> Evaluator<'db> {
         );
         self.finish_function_joins(&function.name, &function.params, &mut body);
         self.leave_join_context(context);
+        if template && self.diagnostics.len() > first {
+            let raised = self.diagnostics.split_off(first);
+            self.deferred_diagnostics.extend(
+                raised
+                    .into_iter()
+                    .map(|diagnostic| (function.name.clone(), diagnostic)),
+            );
+        }
         function.body = body;
         self.functions
             .insert(function.name.clone(), function.clone());
@@ -2112,7 +2130,9 @@ impl<'db> Evaluator<'db> {
                     .into_iter()
                     .map(|arg| self.eval_expr(env, comptime_env, arg))
                     .collect::<Vec<_>>();
-                if let Some(result) = self.eval_closure_dispatch(&callee, &args, ty, span) {
+                if let Some(result) =
+                    self.eval_closure_dispatch(comptime_env, &callee, &args, ty, span)
+                {
                     return result;
                 }
                 MonoExpr {
@@ -2493,6 +2513,7 @@ impl<'db> Evaluator<'db> {
 
     fn eval_closure_dispatch(
         &mut self,
+        comptime_env: &CEnv,
         callee: &MonoExpr<'db>,
         args: &[MonoExpr<'db>],
         ty: MonoTy<'db>,
@@ -2502,7 +2523,9 @@ impl<'db> Evaluator<'db> {
             MonoExprKind::Var(id) if self.functions.contains_key(&id.name) => {
                 let function = self.functions.get(&id.name)?;
                 let args = self.closure_call_args(function, args);
-                self.check_comptime_params(&id.name, &args, &CEnv::default(), span);
+                // A lifted lambda's `comptime` captures are known in the
+                // caller's environment.
+                self.check_comptime_params(&id.name, &args, comptime_env, span);
                 self.try_inline(&id.name, &args, span).or_else(|| {
                     self.try_clone_string_call(id, &args, ty, span)
                         .or_else(|| self.try_clone_closure_call(id, &args, ty, span))
@@ -2525,6 +2548,7 @@ impl<'db> Evaluator<'db> {
                 let mut args = args.to_vec();
                 args.extend(captures);
                 self.eval_closure_dispatch(
+                    comptime_env,
                     &MonoExpr {
                         span,
                         ty: target.ty,
@@ -2536,7 +2560,7 @@ impl<'db> Evaluator<'db> {
                 )
             }
             MonoExprKind::TypeAnnot { expr, .. } => {
-                self.eval_closure_dispatch(expr, args, ty, span)
+                self.eval_closure_dispatch(comptime_env, expr, args, ty, span)
             }
             _ => None,
         }

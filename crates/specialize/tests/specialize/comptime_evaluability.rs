@@ -213,13 +213,36 @@ function f(x: word) returns (word) { if (x == 0) { return 7; } return g(x - 1); 
         members: "",
         verdicts: (true, true),
     },
-    // Read optimistically by the checker: a closure call, which the
-    // evaluator does not reduce.
+    // Closure calls are read optimistically by the checker. The evaluator
+    // reduces the direct call of a `let`-bound lambda never assigned again
+    // (package B) and a closure passed to another function (its clones), not
+    // yet a closure read back from a struct.
     Probe {
         name: "closure call",
         top: "function f(x: word) returns (word) {
     let g = lam (y: word) -> word { return y + 1; };
     return g(x);
+}",
+        members: "",
+        verdicts: (true, true),
+    },
+    Probe {
+        name: "closure passed to a function",
+        top: "function apply(h: (word) -> word, y: word) returns (word) { return h(y); }
+function f(x: word) returns (word) {
+    let g = lam (y: word) -> word { return y + 1; };
+    return apply(g, x);
+}",
+        members: "",
+        verdicts: (true, true),
+    },
+    Probe {
+        name: "closure read from a struct",
+        top: "struct H { h: function (word) returns (word); }
+function f(x: word) returns (word) {
+    let s: H = H(lam (y: word) -> word { return y + 1; });
+    let k: function (word) returns (word) = s.h;
+    return k(x);
 }",
         members: "",
         verdicts: (true, false),

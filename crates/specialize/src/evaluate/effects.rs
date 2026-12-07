@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use hir_ty::Db;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -8,7 +10,7 @@ use super::{
 };
 use crate::ir::{
     MonoCallOrigin, MonoExpr, MonoExprKind, MonoFunction, MonoIntrinsic, MonoItem, MonoModule,
-    MonoStmt, MonoStmtKind,
+    MonoParam, MonoStmt, MonoStmtKind,
     visit::{Visitor, walk_expr},
 };
 
@@ -195,14 +197,72 @@ fn function_is_pure_with<'db>(
         .iter()
         .map(|param| param.name.clone())
         .collect::<FxHashSet<_>>();
+    let mut assigned = FxHashSet::default();
+    collect_assigned_locals(&function.body, &mut assigned);
     PurityChecker {
         db,
         pure,
         self_name,
         storage_fields,
         mode,
+        pure_lambdas: RefCell::new(FxHashSet::default()),
+        assigned,
     }
     .stmts(&function.body, &mut locals)
+}
+
+/// The locals assigned anywhere in `stmts`.
+fn collect_assigned_locals(stmts: &[MonoStmt<'_>], out: &mut FxHashSet<String>) {
+    for stmt in stmts {
+        match &stmt.kind {
+            MonoStmtKind::Assign { lhs, .. } => {
+                if let MonoExprKind::Var(id) = &lhs.kind {
+                    out.insert(id.name.clone());
+                }
+            }
+            MonoStmtKind::Match { arms, .. } => {
+                for arm in arms {
+                    collect_assigned_locals(&arm.body, out);
+                }
+            }
+            MonoStmtKind::For {
+                init, post, body, ..
+            } => {
+                collect_assigned_locals(init, out);
+                collect_assigned_locals(post, out);
+                collect_assigned_locals(body, out);
+            }
+            MonoStmtKind::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_assigned_locals(then_body, out);
+                if let Some(body) = else_body {
+                    collect_assigned_locals(body, out);
+                }
+            }
+            MonoStmtKind::Block(body) => collect_assigned_locals(body, out),
+            MonoStmtKind::Let { .. }
+            | MonoStmtKind::Return(_)
+            | MonoStmtKind::Expr(_)
+            | MonoStmtKind::Assembly(_)
+            | MonoStmtKind::Break
+            | MonoStmtKind::Continue
+            | MonoStmtKind::Error => {}
+        }
+    }
+}
+
+/// The parameters and body of a lambda expression, through annotations.
+fn lambda_parts<'a, 'db>(
+    expr: &'a MonoExpr<'db>,
+) -> Option<(&'a [MonoParam<'db>], &'a [MonoStmt<'db>])> {
+    match &expr.kind {
+        MonoExprKind::Lambda { params, body, .. } => Some((params, body)),
+        MonoExprKind::TypeAnnot { expr, .. } => lambda_parts(expr),
+        _ => None,
+    }
 }
 
 struct PurityChecker<'a, 'db> {
@@ -211,6 +271,10 @@ struct PurityChecker<'a, 'db> {
     self_name: &'a str,
     storage_fields: &'a FxHashSet<String>,
     mode: PurityMode,
+    /// Locals bound to a lambda whose body is pure in this mode and never
+    /// assigned again: a call of one is as pure as its arguments.
+    pure_lambdas: RefCell<FxHashSet<String>>,
+    assigned: FxHashSet<String>,
 }
 
 impl<'db> PurityChecker<'_, 'db> {
@@ -228,6 +292,20 @@ impl<'db> PurityChecker<'_, 'db> {
             MonoStmtKind::Let { id, init, .. } => {
                 if !init.as_ref().is_none_or(|expr| self.expr(expr)) {
                     return false;
+                }
+                let pure_lambda = !self.assigned.contains(&id.name)
+                    && init
+                        .as_ref()
+                        .and_then(lambda_parts)
+                        .is_some_and(|(params, body)| {
+                            let mut lambda_locals = locals.clone();
+                            lambda_locals.extend(params.iter().map(|param| param.name.clone()));
+                            self.stmts(body, &mut lambda_locals)
+                        });
+                if pure_lambda {
+                    self.pure_lambdas.borrow_mut().insert(id.name.clone());
+                } else {
+                    self.pure_lambdas.borrow_mut().remove(&id.name);
                 }
                 locals.insert(id.name.clone());
                 true
@@ -303,7 +381,15 @@ impl<'db> PurityChecker<'_, 'db> {
     }
 
     fn expr(&self, expr: &MonoExpr<'db>) -> bool {
-        expr_is_pure_with_self(expr, self.pure, Some(self.self_name))
+        let pure_lambdas = self.pure_lambdas.borrow();
+        let mut visitor = ExprPurityVisitor {
+            pure: self.pure,
+            self_name: Some(self.self_name),
+            is_pure: true,
+            pure_lambdas: Some(&pure_lambdas),
+        };
+        visitor.visit_expr(expr);
+        visitor.is_pure
     }
 }
 
@@ -320,6 +406,7 @@ fn expr_is_pure_with_self(
         pure,
         self_name,
         is_pure: true,
+        pure_lambdas: None,
     };
     visitor.visit_expr(expr);
     visitor.is_pure
@@ -329,6 +416,7 @@ struct ExprPurityVisitor<'pure> {
     pure: &'pure FxHashSet<String>,
     self_name: Option<&'pure str>,
     is_pure: bool,
+    pure_lambdas: Option<&'pure FxHashSet<String>>,
 }
 
 impl<'pure, 'db> Visitor<'db> for ExprPurityVisitor<'pure> {
@@ -352,6 +440,14 @@ impl<'pure, 'db> Visitor<'db> for ExprPurityVisitor<'pure> {
                     self.is_pure = false;
                     return;
                 }
+                for arg in args {
+                    self.visit_expr(arg);
+                }
+            }
+            MonoExprKind::ClosureDispatch { callee, args }
+                if matches!(&callee.kind, MonoExprKind::Var(id)
+                    if self.pure_lambdas.is_some_and(|lambdas| lambdas.contains(&id.name))) =>
+            {
                 for arg in args {
                     self.visit_expr(arg);
                 }
