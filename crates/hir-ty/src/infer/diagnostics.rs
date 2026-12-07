@@ -552,6 +552,16 @@ pub enum TypeckDiagnostic {
         /// Parameter name.
         param: String,
     },
+    /// `SC0240`: a runtime expression was supplied to a function whose result
+    /// is comptime, every parameter of which is read while compiling.
+    RuntimeToComptimeResultArg {
+        /// Source span for the runtime argument.
+        span: LabelSpan,
+        /// Callee name.
+        function: String,
+        /// Parameter name.
+        param: String,
+    },
     /// `SC0241`: a comptime let binding has a runtime initializer.
     ComptimeLetRuntime {
         /// Source span for the runtime initializer.
@@ -1282,6 +1292,16 @@ impl TypeckDiagnostic {
                 .with_code(DiagnosticCode::TYPECK_RUNTIME_TO_COMPTIME_PARAM)
                 .with_primary_label_span(span.clone(), Some("runtime value passed here"))
             }
+            TypeckDiagnostic::RuntimeToComptimeResultArg {
+                span,
+                function,
+                param,
+            } => Diagnostic::error(format!(
+                "runtime value passed to parameter '{param}' of '{function}', whose result is comptime"
+            ))
+            .with_code(DiagnosticCode::TYPECK_RUNTIME_TO_COMPTIME_PARAM)
+            .with_primary_label_span(span.clone(), Some("runtime value passed here"))
+            .with_note("every argument of a function with a comptime result is read while compiling"),
             TypeckDiagnostic::ComptimeLetRuntime { span, name } => Diagnostic::error(format!(
                 "comptime let '{name}' is bound to a runtime expression"
             ))

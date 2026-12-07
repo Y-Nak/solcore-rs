@@ -1503,3 +1503,35 @@ fn constrained_function_call_records_call_site_evidence(fixture: Fixture<&str>) 
         result.call_site_evidence
     );
 }
+
+#[dir_test(dir: "$CARGO_MANIFEST_DIR/tests/fixtures/inference/comptime_constructor_and_result_arguments", glob: "main.sol")]
+fn comptime_constructor_and_result_arguments(fixture: Fixture<&str>) {
+    let (db, key) = db_with_main_typeck(fixture.content());
+    let module = module_id_from_key(&db, &key);
+    let diagnostics = module_typeck_diagnostics(&db, module)
+        .iter()
+        .map(|diagnostic| diagnostic.lower(&db))
+        .collect::<Vec<_>>();
+    // A constructor with a runtime argument is a runtime value: refused at the
+    // `comptime` parameter only, once. A runtime argument of a function with a
+    // `comptime` result is refused at that call, not again at `takeStatic`.
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code.as_deref() == Some("SC0240")),
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics[0]
+            .message
+            .contains("comptime parameter 'p' of 'takeP'"),
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics[1]
+            .message
+            .contains("parameter 'n' of 'plus', whose result is comptime"),
+        "{diagnostics:?}"
+    );
+}

@@ -426,10 +426,13 @@ impl<'db> ComptimeChecker<'db> {
     fn classify_expr(&mut self, body: FuncBody<'db>, expr_id: Id<Expr<'db>>) -> ComptimeValue {
         match &body.exprs(self.db).get(expr_id).kind {
             ExprKind::Lit(_) | ExprKind::Proxy { .. } => ComptimeValue::Comptime,
-            ExprKind::Ident(name) => self
-                .expr_resolution(body, expr_id)
-                .and_then(|resolution| self.value_for_resolution(resolution))
-                .unwrap_or_else(|| self.lookup_name((*name.atom()).text(self.db))),
+            ExprKind::Ident(name) => match self.expr_resolution(body, expr_id) {
+                // A constructor named without arguments.
+                Some(hir_nameres::Resolution::Ctor { .. }) => ComptimeValue::Comptime,
+                resolution => resolution
+                    .and_then(|resolution| self.value_for_resolution(resolution))
+                    .unwrap_or_else(|| self.lookup_name((*name.atom()).text(self.db))),
+            },
             ExprKind::DotCtor { args, .. } | ExprKind::Tuple(args) => {
                 ComptimeValue::from_all(args.iter().map(|arg| self.classify_expr(body, *arg)))
             }
@@ -467,7 +470,11 @@ impl<'db> ComptimeChecker<'db> {
             ),
             ExprKind::Call { callee, args } => self.classify_call(body, expr_id, *callee, args),
             ExprKind::Field { base, .. } => {
-                if self.expr_resolution(body, expr_id).is_some() {
+                let resolution = self.expr_resolution(body, expr_id);
+                if matches!(resolution, Some(hir_nameres::Resolution::Ctor { .. })) {
+                    // A constructor named without arguments (`E.B`).
+                    ComptimeValue::Comptime
+                } else if resolution.is_some() {
                     ComptimeValue::Deferred
                 } else {
                     self.classify_expr(body, *base)
@@ -511,6 +518,14 @@ impl<'db> ComptimeChecker<'db> {
             .map(|arg| self.classify_expr(body, *arg))
             .collect::<Vec<_>>();
         let callee_resolution = self.expr_resolution(body, callee).cloned();
+        // A data constructor's value is known exactly when all its arguments
+        // are, and runtime when one of them is.
+        if matches!(
+            callee_resolution,
+            Some(hir_nameres::Resolution::Ctor { .. })
+        ) {
+            return ComptimeValue::from_all(arg_values);
+        }
         if let Some(sig) = callee_resolution
             .as_ref()
             .and_then(|resolution| self.callable_sig_for_resolution(resolution))
@@ -548,15 +563,29 @@ impl<'db> ComptimeChecker<'db> {
                         });
                 }
             }
-            if sig.ret_comptime
-                && arg_values
-                    .iter()
-                    .all(|value| *value == ComptimeValue::Comptime)
-            {
-                ComptimeValue::Comptime
-            } else {
-                ComptimeValue::Deferred
+            if !sig.ret_comptime {
+                return ComptimeValue::Deferred;
             }
+            // Every parameter of a function with a `comptime` result is read
+            // while compiling: a runtime argument is refused at the call, as at
+            // a `comptime` parameter.
+            for ((arg, arg_value), param) in logical_args
+                .iter()
+                .zip(arg_values.iter().copied())
+                .zip(sig.params.iter())
+            {
+                if arg_value.is_runtime() && !param.is_comptime {
+                    self.diagnostics
+                        .push(TypeckDiagnostic::RuntimeToComptimeResultArg {
+                            span: self.expr_label_span(body, *arg),
+                            function: sig.name.clone(),
+                            param: param.name.clone(),
+                        });
+                }
+            }
+            // The result is a `comptime` value: a runtime argument is reported
+            // above, at the call, not again where the result is used.
+            ComptimeValue::from_all(arg_values.into_iter().filter(|value| !value.is_runtime()))
         } else {
             ComptimeValue::Deferred
         }
