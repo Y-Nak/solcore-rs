@@ -662,4 +662,84 @@ mod tests {
         assert!(!source_callee_is_pure("candidate", &pure, None));
         assert_eq!(pure, FxHashSet::from_iter(["known".to_owned()]));
     }
+
+    /// The root std name of each intrinsic. A new intrinsic fails to compile
+    /// here until it is placed, and then in the test below until the
+    /// checker's table (`hir_ty::comptime_eval`) knows it.
+    fn std_name(intrinsic: MonoIntrinsic) -> Option<&'static str> {
+        match intrinsic {
+            MonoIntrinsic::PrimAddWord => Some("addWord"),
+            MonoIntrinsic::PrimEqWord => Some("eqWord"),
+            MonoIntrinsic::SubWord => Some("subWord"),
+            MonoIntrinsic::MulWord => Some("mulWord"),
+            MonoIntrinsic::GtWord => Some("gtWord"),
+            MonoIntrinsic::BxorWord => Some("bxorWord"),
+            MonoIntrinsic::BandWord => Some("bandWord"),
+            MonoIntrinsic::BorWord => Some("borWord"),
+            MonoIntrinsic::BnotWord => Some("bnotWord"),
+            MonoIntrinsic::ConcatLit => Some("concatLit"),
+            MonoIntrinsic::StrlenLit => Some("strlenLit"),
+            MonoIntrinsic::KeccakLit => Some("keccakLit"),
+            MonoIntrinsic::KeccakWordLit => Some("keccakWordLit"),
+            MonoIntrinsic::RevertLit => Some("revertLit"),
+            // Builtins resolved by name, not std functions: the checker reads
+            // them through their own resolution.
+            MonoIntrinsic::WordToInteger
+            | MonoIntrinsic::WordFromInteger
+            | MonoIntrinsic::IntegerAdd
+            | MonoIntrinsic::IntegerSub
+            | MonoIntrinsic::IntegerMul
+            | MonoIntrinsic::IntegerLt
+            | MonoIntrinsic::IntegerEq
+            | MonoIntrinsic::MemStringFromLit => None,
+        }
+    }
+
+    #[test]
+    fn the_checkers_intrinsic_table_is_the_evaluators() {
+        let intrinsics = [
+            MonoIntrinsic::PrimAddWord,
+            MonoIntrinsic::PrimEqWord,
+            MonoIntrinsic::SubWord,
+            MonoIntrinsic::MulWord,
+            MonoIntrinsic::GtWord,
+            MonoIntrinsic::BxorWord,
+            MonoIntrinsic::BandWord,
+            MonoIntrinsic::BorWord,
+            MonoIntrinsic::BnotWord,
+            MonoIntrinsic::WordToInteger,
+            MonoIntrinsic::WordFromInteger,
+            MonoIntrinsic::IntegerAdd,
+            MonoIntrinsic::IntegerSub,
+            MonoIntrinsic::IntegerMul,
+            MonoIntrinsic::IntegerLt,
+            MonoIntrinsic::IntegerEq,
+            MonoIntrinsic::ConcatLit,
+            MonoIntrinsic::StrlenLit,
+            MonoIntrinsic::KeccakLit,
+            MonoIntrinsic::KeccakWordLit,
+            MonoIntrinsic::MemStringFromLit,
+            MonoIntrinsic::RevertLit,
+        ];
+        let mut named = Vec::new();
+        for intrinsic in intrinsics {
+            let Some(name) = std_name(intrinsic) else {
+                continue;
+            };
+            assert_eq!(MonoIntrinsic::from_std_name(name), Some(intrinsic));
+            assert_eq!(
+                hir_ty::comptime_eval::std_intrinsic_is_evaluable(name),
+                Some(intrinsic_is_pure(intrinsic)),
+                "{name}"
+            );
+            named.push(name);
+        }
+        let mut table = hir_ty::comptime_eval::STD_INTRINSIC_EVALUABILITY
+            .iter()
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>();
+        table.sort_unstable();
+        named.sort_unstable();
+        assert_eq!(table, named);
+    }
 }

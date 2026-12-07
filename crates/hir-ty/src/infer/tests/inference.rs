@@ -1535,3 +1535,26 @@ fn comptime_constructor_and_result_arguments(fixture: Fixture<&str>) {
         "{diagnostics:?}"
     );
 }
+
+#[dir_test(dir: "$CARGO_MANIFEST_DIR/tests/fixtures/inference/comptime_callee_evaluability", glob: "main.sol")]
+fn comptime_callee_evaluability(fixture: Fixture<&str>) {
+    let (db, key) = db_with_main_typeck(fixture.content());
+    let module = module_id_from_key(&db, &key);
+    let diagnostics = module_typeck_diagnostics(&db, module)
+        .iter()
+        .map(|diagnostic| diagnostic.lower(&db))
+        .collect::<Vec<_>>();
+    // A call is known at a `comptime` parameter when the callee can be
+    // evaluated: a call of itself is allowed; a loop, also in a callee, and
+    // mutual recursion are not.
+    assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
+    assert!(
+        diagnostics.iter().all(|diagnostic| {
+            diagnostic.code.as_deref() == Some("SC0240")
+                && diagnostic
+                    .message
+                    .contains("comptime parameter 's' of 'takeStatic'")
+        }),
+        "{diagnostics:?}"
+    );
+}

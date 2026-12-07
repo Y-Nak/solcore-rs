@@ -8,7 +8,32 @@ pub(super) struct TypeckDiagnosticCollector<'db> {
     pub(super) item_resolutions: hir_nameres::ItemResolutionMap<'db>,
     pub(super) trait_env: TraitEnvId<'db>,
     pub(super) diagnostics: Vec<AnyDiagnostic>,
+    /// Rule 1's facts of the functions read so far, shared by every body.
+    pub(super) evaluability: EvaluabilityCache<'db>,
 }
+
+/// What decides whether the compile-time evaluator can reduce a call of a
+/// function to a value (rule 1), read from the function's own body: the
+/// evaluator's own condition (`solcore-specialize`'s `evaluate::effects`,
+/// mode `Inlining`), stated over HIR.
+#[derive(Debug, Clone, Default)]
+struct EvaluabilityFacts<'db> {
+    /// The body has no loop, no access to contract storage, only the assembly
+    /// the evaluator interprets (`crate::comptime_eval`), and no call of an
+    /// intrinsic the evaluator does not fold outside an expression statement.
+    local: bool,
+    /// The functions called directly outside expression statements, whose
+    /// evaluability the body's depends on.
+    callees: Vec<DefId<'db>>,
+}
+
+#[derive(Default)]
+pub(super) struct EvaluabilityTables<'db> {
+    facts: FxHashMap<DefId<'db>, EvaluabilityFacts<'db>>,
+    verdicts: FxHashMap<DefId<'db>, bool>,
+}
+
+pub(super) type EvaluabilityCache<'db> = std::rc::Rc<std::cell::RefCell<EvaluabilityTables<'db>>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LatentComptimeParam {
@@ -101,6 +126,7 @@ struct ComptimeBodyContext<'db> {
     item_resolutions: hir_nameres::ItemResolutionFacts<'db>,
     type_vars: Vec<hir_nameres::TypeVarBinding<'db>>,
     pre_typeck_desugar: Vec<BodyPreTypeckDesugarPlan<'db>>,
+    evaluability: EvaluabilityCache<'db>,
 }
 
 struct ComptimeChecker<'db> {
@@ -121,6 +147,7 @@ struct ComptimeChecker<'db> {
     root_sig: ComptimeCallableSig,
     current_function: String,
     current_return_comptime: bool,
+    evaluability: EvaluabilityCache<'db>,
 }
 
 impl<'db> ComptimeChecker<'db> {
@@ -154,6 +181,7 @@ impl<'db> ComptimeChecker<'db> {
             current_return_comptime: root_sig.ret_comptime,
             root_sig,
             current_function: ident_text(db, &sig.name),
+            evaluability: context.evaluability,
         }
     }
 
@@ -427,8 +455,16 @@ impl<'db> ComptimeChecker<'db> {
         match &body.exprs(self.db).get(expr_id).kind {
             ExprKind::Lit(_) | ExprKind::Proxy { .. } => ComptimeValue::Comptime,
             ExprKind::Ident(name) => match self.expr_resolution(body, expr_id) {
-                // A constructor named without arguments.
-                Some(hir_nameres::Resolution::Ctor { .. }) => ComptimeValue::Comptime,
+                // A constructor or a function named without arguments.
+                Some(
+                    hir_nameres::Resolution::Ctor { .. }
+                    | hir_nameres::Resolution::Def {
+                        kind: hir_nameres::DefResolutionKind::Function,
+                        ..
+                    },
+                ) => ComptimeValue::Comptime,
+                // Contract storage is read when the contract runs.
+                Some(hir_nameres::Resolution::Field(_)) => ComptimeValue::Runtime,
                 resolution => resolution
                     .and_then(|resolution| self.value_for_resolution(resolution))
                     .unwrap_or_else(|| self.lookup_name((*name.atom()).text(self.db))),
@@ -474,6 +510,8 @@ impl<'db> ComptimeChecker<'db> {
                 if matches!(resolution, Some(hir_nameres::Resolution::Ctor { .. })) {
                     // A constructor named without arguments (`E.B`).
                     ComptimeValue::Comptime
+                } else if matches!(resolution, Some(hir_nameres::Resolution::Field(_))) {
+                    ComptimeValue::Runtime
                 } else if resolution.is_some() {
                     ComptimeValue::Deferred
                 } else {
@@ -564,7 +602,22 @@ impl<'db> ComptimeChecker<'db> {
                 }
             }
             if !sig.ret_comptime {
-                return ComptimeValue::Deferred;
+                // Rule 1: the call is known while compiling when its arguments
+                // are and the evaluator can reduce its callee. Trait methods and
+                // builtins are read optimistically: what the evaluator cannot
+                // reduce among them is reported when it runs.
+                let evaluable = match callee_resolution.as_ref() {
+                    Some(hir_nameres::Resolution::Def {
+                        def,
+                        kind: hir_nameres::DefResolutionKind::Function,
+                    }) => self.function_is_evaluable(*def),
+                    _ => true,
+                };
+                return if evaluable {
+                    ComptimeValue::from_all(arg_values)
+                } else {
+                    ComptimeValue::Runtime
+                };
             }
             // Every parameter of a function with a `comptime` result is read
             // while compiling: a runtime argument is refused at the call, as at
@@ -587,8 +640,77 @@ impl<'db> ComptimeChecker<'db> {
             // above, at the call, not again where the result is used.
             ComptimeValue::from_all(arg_values.into_iter().filter(|value| !value.is_runtime()))
         } else {
-            ComptimeValue::Deferred
+            // A closure or a builtin without a signature: known when the
+            // callee and the arguments are.
+            let callee_value = self.classify_expr(body, callee);
+            ComptimeValue::from_all(arg_values.into_iter().chain([callee_value]))
         }
+    }
+
+    /// Rule 1: whether the evaluator can reduce a call of `def` with known
+    /// arguments. The least fixpoint over the functions `def` reaches by
+    /// direct calls: a function is evaluable when its own body is
+    /// ([`EvaluabilityFacts::local`]) and so is each of its direct callees, a
+    /// call of itself allowed. Mutual recursion is therefore not evaluable,
+    /// as in the evaluator's own fixpoint.
+    fn function_is_evaluable(&self, def: DefId<'db>) -> bool {
+        if let Some(verdict) = self.evaluability.borrow().verdicts.get(&def) {
+            return *verdict;
+        }
+        let mut reached = vec![def];
+        let mut seen = FxHashSet::from_iter([def]);
+        let mut next = 0;
+        while let Some(function) = reached.get(next).copied() {
+            next += 1;
+            for callee in self.evaluability_facts(function).callees {
+                if seen.insert(callee) {
+                    reached.push(callee);
+                }
+            }
+        }
+        let mut evaluable = FxHashSet::default();
+        loop {
+            let before = evaluable.len();
+            let tables = self.evaluability.borrow();
+            for function in &reached {
+                if evaluable.contains(function) {
+                    continue;
+                }
+                let facts = &tables.facts[function];
+                if facts.local
+                    && facts
+                        .callees
+                        .iter()
+                        .all(|callee| callee == function || evaluable.contains(callee))
+                {
+                    evaluable.insert(*function);
+                }
+            }
+            if evaluable.len() == before {
+                break;
+            }
+        }
+        let verdict = evaluable.contains(&def);
+        self.evaluability.borrow_mut().verdicts.insert(def, verdict);
+        verdict
+    }
+
+    fn evaluability_facts(&self, def: DefId<'db>) -> EvaluabilityFacts<'db> {
+        if let Some(facts) = self.evaluability.borrow().facts.get(&def) {
+            return facts.clone();
+        }
+        // A function whose body cannot be read is read optimistically.
+        let facts = function_evaluability_facts(self.db, self.entry_module, def).unwrap_or(
+            EvaluabilityFacts {
+                local: true,
+                callees: Vec::new(),
+            },
+        );
+        self.evaluability
+            .borrow_mut()
+            .facts
+            .insert(def, facts.clone());
+        facts
     }
 
     fn check_lambda(
@@ -913,6 +1035,99 @@ impl<'db> ComptimeChecker<'db> {
     fn pop_scope(&mut self) {
         self.scopes.pop();
     }
+}
+
+/// Rule 1's facts of one function's own body (see [`EvaluabilityFacts`]).
+/// Each form mirrors one of the evaluator's: a loop (`for`, `while`) is not
+/// run; contract storage is not known while compiling; assembly is run only
+/// when [`crate::comptime_eval::asm_is_interpretable`] accepts it with memory;
+/// a root std intrinsic is folded as [`crate::comptime_eval`] lists. A call in
+/// an expression statement (a reverting guard such as `panic(0x11)`) does not
+/// need its callee evaluable, as in the evaluator's inlining. Closure calls,
+/// trait methods and builtins are read optimistically.
+fn function_evaluability_facts<'db>(
+    db: &'db dyn Db,
+    entry_module: ModuleId<'db>,
+    def: DefId<'db>,
+) -> Option<EvaluabilityFacts<'db>> {
+    if let Some(name) = def.name(db)
+        && let Some(evaluable) = crate::comptime_eval::std_intrinsic_is_evaluable(&name)
+        && crate::is_canonical_std_def_named(db, def, &name)
+    {
+        return Some(EvaluabilityFacts {
+            local: evaluable,
+            callees: Vec::new(),
+        });
+    }
+    let module_id = module_for_def(db, entry_module, def)?;
+    let module = module_hir(db, module_id)?;
+    let info = find_function_info(db, module, def)?;
+    let body = info.function.body(db)?;
+    let env = nameres::module_env(db, module_id);
+    let body_map = body_resolution_for_function_with_imports(db, module, &info, Some(&env))?;
+    if !body_map.diagnostics.is_empty() {
+        return None;
+    }
+    let resolutions = body_map
+        .exprs
+        .iter()
+        .filter(|entry| entry.body == body)
+        .map(|entry| (entry.expr, &entry.resolution))
+        .collect::<FxHashMap<_, _>>();
+    let exprs = body.exprs(db);
+    let mut facts = EvaluabilityFacts {
+        local: true,
+        callees: Vec::new(),
+    };
+    let mut statement_calls = FxHashSet::default();
+    for (_, stmt) in body.stmts(db).iter() {
+        match &stmt.kind {
+            StmtKind::For { .. } => facts.local = false,
+            StmtKind::Assembly { body: yul } => {
+                if !crate::comptime_eval::asm_is_interpretable(db, yul, true) {
+                    facts.local = false;
+                }
+            }
+            StmtKind::Expr(expr) => {
+                if matches!(exprs.get(*expr).kind, ExprKind::Call { .. }) {
+                    statement_calls.insert(*expr);
+                }
+            }
+            StmtKind::Let { .. }
+            | StmtKind::Return(_)
+            | StmtKind::Assign { .. }
+            | StmtKind::Match { .. }
+            | StmtKind::If { .. }
+            | StmtKind::Block { .. }
+            | StmtKind::Break
+            | StmtKind::Continue
+            | StmtKind::Error => {}
+        }
+    }
+    for (expr_id, expr) in exprs.iter() {
+        match &expr.kind {
+            ExprKind::Ident(_) | ExprKind::Field { .. }
+                if matches!(
+                    resolutions.get(&expr_id),
+                    Some(hir_nameres::Resolution::Field(_))
+                ) =>
+            {
+                facts.local = false;
+            }
+            ExprKind::Call { callee, .. } if !statement_calls.contains(&expr_id) => {
+                if let Some(hir_nameres::Resolution::Def {
+                    def: callee,
+                    kind: hir_nameres::DefResolutionKind::Function,
+                }) = resolutions.get(callee)
+                    && !facts.callees.contains(callee)
+                {
+                    facts.callees.push(*callee);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(facts)
 }
 
 fn callable_sig_from_semantic_scheme<'db>(
@@ -1332,6 +1547,7 @@ impl<'db> TypeckDiagnosticCollector<'db> {
                     item_resolutions: self.item_resolutions.facts(),
                     type_vars: type_vars.clone(),
                     pre_typeck_desugar: pre_typeck_desugar.clone(),
+                    evaluability: self.evaluability.clone(),
                 },
                 function,
                 root_sig,
@@ -1468,6 +1684,7 @@ impl<'db> TypeckDiagnosticCollector<'db> {
                 item_resolutions,
                 type_vars: info.type_vars.clone(),
                 pre_typeck_desugar,
+                evaluability: self.evaluability.clone(),
             },
             info.function,
             root_sig,

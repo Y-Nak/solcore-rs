@@ -32,6 +32,8 @@ use solcore_specialize::{
 mod checked_closures;
 #[path = "specialize/checked_defaults.rs"]
 mod checked_defaults;
+#[path = "specialize/comptime_evaluability.rs"]
+mod comptime_evaluability;
 #[path = "specialize/comptime_specialization.rs"]
 mod comptime_specialization;
 #[path = "specialize/integer_literals.rs"]

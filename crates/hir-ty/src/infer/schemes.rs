@@ -755,6 +755,7 @@ pub fn check_module_types<'db>(db: &'db dyn Db, module: ModuleId<'db>) -> Vec<An
         item_resolutions,
         trait_env,
         diagnostics,
+        evaluability: Default::default(),
     };
     for item in hir_module.items(db) {
         collector.item(*item, None, &[]);
