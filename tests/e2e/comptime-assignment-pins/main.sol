@@ -53,7 +53,9 @@ contract ComptimeAssignmentPins {
         let b: comptime<Pair> = Pair(4, 5);
         match (b) {
             case (Pair(n, m)) {
-                let g: function () returns (word) = lam () -> word { return n; };
+                let g: function () returns (word) = lam () -> word {
+                    return n;
+                };
                 return uint256(g());
             }
         }
