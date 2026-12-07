@@ -33,8 +33,12 @@ function plus(n: word, v: word) returns (comptime<word>) {
 }
 function code(e: E) returns (word) {
     match (e) {
-        case (E.A) { return 1; }
-        case (E.B) { return 2; }
+        case (E.A) {
+            return 1;
+        }
+        case (E.B) {
+            return 2;
+        }
     }
 }
 
