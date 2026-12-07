@@ -1005,17 +1005,19 @@ impl<'db> InferCtx<'db> {
                 }
             }
         });
+        let staged = expected
+            .clone()
+            .is_some_and(|expected| self.is_staged_ty(expected));
         let inferred = elems
             .iter()
             .enumerate()
             .map(|(index, elem)| {
-                self.infer_pat_expected(
-                    body,
-                    *elem,
-                    expected_elems
-                        .as_ref()
-                        .and_then(|expected| expected.get(index).cloned()),
-                )
+                let expected = expected_elems
+                    .as_ref()
+                    .and_then(|expected| expected.get(index).cloned())
+                    .map(|expected| self.stage_component(staged, expected));
+                let inferred = self.infer_pat_expected(body, *elem, expected);
+                self.unstage_component(staged, inferred)
             })
             .collect::<Vec<_>>();
         let ty = if self.pat_is_poisoned(body, pat) {
@@ -1027,6 +1029,34 @@ impl<'db> InferCtx<'db> {
             self.unify_pat(body, pat, expected, ty.clone());
         }
         ty
+    }
+
+    /// Whether a scrutinee's type is `comptime<T>`, also through an alias.
+    fn is_staged_ty(&mut self, ty: InferTy<'db>) -> bool {
+        let ty = self.engine.resolve(ty);
+        let ty = self.normalize_aliases(ty);
+        matches!(self.engine.resolve(ty), InferTy::Comptime(_))
+    }
+
+    /// A component of a scrutinee of `comptime` type is itself of `comptime`
+    /// type, as a field read of it is: a name bound to it has type
+    /// `comptime<F>` for the component's type `F`.
+    fn stage_component(&mut self, staged: bool, ty: InferTy<'db>) -> InferTy<'db> {
+        match self.engine.resolve(ty) {
+            staged_ty @ InferTy::Comptime(_) => staged_ty,
+            ty if staged => InferTy::Comptime(Box::new(ty)),
+            ty => ty,
+        }
+    }
+
+    /// The component's own type, to unify with the constructor's field: the
+    /// `comptime` qualifier added by [`Self::stage_component`] is not part of
+    /// the field's type.
+    fn unstage_component(&mut self, staged: bool, ty: InferTy<'db>) -> InferTy<'db> {
+        match self.engine.resolve(ty) {
+            InferTy::Comptime(inner) if staged => *inner,
+            ty => ty,
+        }
     }
 
     /// Staging qualifies values without changing their constructor or product
@@ -1231,15 +1261,24 @@ impl<'db> InferCtx<'db> {
                     ctor_ty.clone(),
                 );
                 self.unify_pat(body, pat, expected.clone(), *ret);
+                let staged = self.is_staged_ty(expected.clone());
                 let expected_params = expected_params
                     .into_iter()
-                    .map(|param| self.engine.resolve(param))
+                    .map(|param| {
+                        let param = self.engine.resolve(param);
+                        self.stage_component(staged, param)
+                    })
                     .collect::<Vec<_>>();
                 let inferred_args = args
                     .iter()
                     .enumerate()
                     .map(|(index, arg)| {
-                        self.infer_pat_expected(body, *arg, expected_params.get(index).cloned())
+                        let inferred = self.infer_pat_expected(
+                            body,
+                            *arg,
+                            expected_params.get(index).cloned(),
+                        );
+                        self.unstage_component(staged, inferred)
                     })
                     .collect::<Vec<_>>();
                 self.unify_pat(

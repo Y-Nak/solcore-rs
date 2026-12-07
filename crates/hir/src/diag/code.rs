@@ -138,6 +138,7 @@ impl DiagnosticCode {
     pub const TYPECK_YUL_NUMBER_TOO_LARGE: &'static str = "SC0255";
     pub const TYPECK_YUL_STRING_TOO_LONG: &'static str = "SC0256";
     pub const TYPECK_COMPTIME_ASSIGNMENT: &'static str = "SC0257";
+    pub const TYPECK_COMPTIME_FIELD: &'static str = "SC0258";
     pub const TYPECK_AMBIGUOUS_INFERENCE_OR_TYPE_CONSTRUCTOR_ARITY: &'static str = "SC0299";
     pub const TYPECK_NON_EXHAUSTIVE_MATCH: &'static str = "SC0302";
     pub const EMIT_NON_EXHAUSTIVE_MATCH: &'static str = "SC0302";
@@ -351,6 +352,7 @@ impl DiagnosticCode {
             "TYPECK_COMPTIME_ASSIGNMENT",
             Self::TYPECK_COMPTIME_ASSIGNMENT,
         ),
+        DiagnosticCodeEntry::new("TYPECK_COMPTIME_FIELD", Self::TYPECK_COMPTIME_FIELD),
         DiagnosticCodeEntry::new("TYPECK_COVERAGE_CONDITION", Self::TYPECK_COVERAGE_CONDITION),
         DiagnosticCodeEntry::new(
             "TYPECK_PATTERSON_CONDITION",

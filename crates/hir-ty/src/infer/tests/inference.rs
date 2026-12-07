@@ -1536,6 +1536,42 @@ fn comptime_constructor_and_result_arguments(fixture: Fixture<&str>) {
     );
 }
 
+#[dir_test(dir: "$CARGO_MANIFEST_DIR/tests/fixtures/inference/comptime_pattern_names", glob: "main.sol")]
+fn comptime_pattern_names(fixture: Fixture<&str>) {
+    let (db, key) = db_with_main_typeck(fixture.content());
+    let module = module_id_from_key(&db, &key);
+    let diagnostics = crate::collect_frontend_diagnostics(&db, module);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let (_, result) = infer_module_function_with_solver(&db, module, "main");
+    assert_no_typeck(&result);
+    let staged = result
+        .pat_tys
+        .iter()
+        .filter_map(|entry| match &entry.body.pats(&db).get(entry.pat).kind {
+            PatKind::Var(name) => Some((
+                (*name.atom()).text(&db).to_owned(),
+                matches!(entry.ty.kind(&db), TyKind::Comptime(_)),
+            )),
+            _ => None,
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let expected = [
+        ("sn", true),
+        ("sm", true),
+        ("nx", true),
+        ("ny", true),
+        ("whole", true),
+        ("tv", true),
+        ("tw", true),
+        ("rn", false),
+        ("rm", false),
+    ]
+    .into_iter()
+    .map(|(name, staged)| (name.to_owned(), staged))
+    .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(staged, expected);
+}
+
 #[dir_test(dir: "$CARGO_MANIFEST_DIR/tests/fixtures/inference/comptime_callee_evaluability", glob: "main.sol")]
 fn comptime_callee_evaluability(fixture: Fixture<&str>) {
     let (db, key) = db_with_main_typeck(fixture.content());

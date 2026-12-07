@@ -584,6 +584,15 @@ pub enum TypeckDiagnostic {
         declaration: LabelSpan,
         /// Binding name.
         name: String,
+        /// Why the binding is of `comptime` type.
+        origin: ComptimeBindingOrigin,
+    },
+    /// `SC0258`: a field whose declared type is `comptime<T>` at its top.
+    ComptimeField {
+        /// Source span for the field's type.
+        span: LabelSpan,
+        /// The field, by name or by its position in a constructor.
+        field: String,
     },
     /// `SC0302`: a match does not cover every possible scrutinee value.
     NonExhaustiveMatch {
@@ -597,6 +606,19 @@ pub enum TypeckDiagnostic {
         /// Source span for the unreachable arm.
         span: LabelSpan,
     },
+}
+
+/// Why a binding is of `comptime` type, for the text of `SC0257`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ComptimeBindingOrigin {
+    /// A `comptime` marker or a `comptime<T>` annotation, also through an alias.
+    Declared,
+    /// A `let` without annotation whose initializer is of `comptime` type.
+    Initializer,
+    /// A type with no runtime representation (`integer`, `string`).
+    ComptimeOnlyType,
+    /// A name bound by a pattern over a scrutinee of `comptime` type.
+    Pattern,
 }
 
 /// Non-value namespace used as a value.
@@ -1316,11 +1338,37 @@ impl TypeckDiagnostic {
                 span,
                 declaration,
                 name,
-            } => Diagnostic::error(format!("cannot assign to comptime binding `{name}`"))
-                .with_code(DiagnosticCode::TYPECK_COMPTIME_ASSIGNMENT)
-                .with_primary_label_span(span.clone(), Some("assigned here"))
-                .with_secondary_label_span(declaration.clone(), Some("declared comptime here"))
-                .with_help("bind the new value with a new `let` instead"),
+                origin,
+            } => {
+                let declared = match origin {
+                    ComptimeBindingOrigin::Declared => "declared comptime here",
+                    ComptimeBindingOrigin::Initializer => {
+                        "declared here, comptime from its initializer"
+                    }
+                    ComptimeBindingOrigin::ComptimeOnlyType => {
+                        "declared here with a type known only while compiling"
+                    }
+                    ComptimeBindingOrigin::Pattern => "bound here from a comptime value",
+                };
+                let diagnostic =
+                    Diagnostic::error(format!("cannot assign to comptime binding `{name}`"))
+                        .with_code(DiagnosticCode::TYPECK_COMPTIME_ASSIGNMENT)
+                        .with_primary_label_span(span.clone(), Some("assigned here"))
+                        .with_secondary_label_span(declaration.clone(), Some(declared));
+                match origin {
+                    ComptimeBindingOrigin::Initializer => diagnostic.with_help(format!(
+                        "bind the new value with a new `let` instead, or annotate a runtime type to copy the value: `let {name}: T = ...`"
+                    )),
+                    _ => diagnostic.with_help("bind the new value with a new `let` instead"),
+                }
+            }
+            TypeckDiagnostic::ComptimeField { span, field } => {
+                Diagnostic::error(format!("{field} cannot have a comptime type"))
+                    .with_code(DiagnosticCode::TYPECK_COMPTIME_FIELD)
+                    .with_primary_label_span(span.clone(), Some("comptime field type"))
+                    .with_note("a value is known while compiling as a whole: every field of a `comptime<S>` value is already comptime")
+                    .with_help("declare the field with a runtime type and the value as `comptime<S>` where it is used")
+            }
             TypeckDiagnostic::NonExhaustiveMatch { span, missing } => {
                 Diagnostic::error("non-exhaustive pattern match")
                     .with_code(DiagnosticCode::TYPECK_NON_EXHAUSTIVE_MATCH)

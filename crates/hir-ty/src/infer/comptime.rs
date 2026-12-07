@@ -127,6 +127,33 @@ struct ComptimeBodyContext<'db> {
     type_vars: Vec<hir_nameres::TypeVarBinding<'db>>,
     pre_typeck_desugar: Vec<BodyPreTypeckDesugarPlan<'db>>,
     evaluability: EvaluabilityCache<'db>,
+    /// The body's inferred `let` and pattern types; `None` where only the
+    /// obligations are read.
+    binding_tys: Option<InferredBindingTys<'db>>,
+}
+
+/// The inferred types of a body's `let` statements and pattern names, by
+/// which a binding without a `comptime` annotation is of `comptime` type.
+struct InferredBindingTys<'db> {
+    lets: FxHashMap<(FuncBody<'db>, Id<Stmt<'db>>), Ty<'db>>,
+    pats: FxHashMap<(FuncBody<'db>, Id<Pat<'db>>), Ty<'db>>,
+}
+
+impl<'db> InferredBindingTys<'db> {
+    fn from_result(result: &InferenceResult<'db>) -> Self {
+        Self {
+            lets: result
+                .let_tys
+                .iter()
+                .map(|entry| ((entry.body, entry.stmt), entry.ty))
+                .collect(),
+            pats: result
+                .pat_tys
+                .iter()
+                .map(|entry| ((entry.body, entry.pat), entry.ty))
+                .collect(),
+        }
+    }
 }
 
 struct ComptimeChecker<'db> {
@@ -140,15 +167,20 @@ struct ComptimeChecker<'db> {
     pre_typeck_desugar: Vec<BodyPreTypeckDesugarPlan<'db>>,
     scopes: Vec<FxHashMap<String, ComptimeBindingKey<'db>>>,
     bindings: FxHashMap<ComptimeBindingKey<'db>, ComptimeValue>,
-    /// Bindings of `comptime` type with their names and declarations.
-    staged_bindings: FxHashMap<ComptimeBindingKey<'db>, (String, LabelSpan)>,
+    /// Bindings of `comptime` type with their names, declarations and why
+    /// they are of `comptime` type.
+    staged_bindings: FxHashMap<ComptimeBindingKey<'db>, StagedBinding>,
     diagnostics: Vec<TypeckDiagnostic>,
     obligations: Vec<ComptimeObligation<'db>>,
     root_sig: ComptimeCallableSig,
     current_function: String,
     current_return_comptime: bool,
     evaluability: EvaluabilityCache<'db>,
+    binding_tys: Option<InferredBindingTys<'db>>,
 }
+
+/// A binding of `comptime` type: its name, its declaration and its origin.
+type StagedBinding = (String, LabelSpan, ComptimeBindingOrigin);
 
 impl<'db> ComptimeChecker<'db> {
     fn new(
@@ -182,6 +214,7 @@ impl<'db> ComptimeChecker<'db> {
             root_sig,
             current_function: ident_text(db, &sig.name),
             evaluability: context.evaluability,
+            binding_tys: context.binding_tys,
         }
     }
 
@@ -205,7 +238,7 @@ impl<'db> ComptimeChecker<'db> {
         mut self,
         function: FunctionDef<'db>,
         body: FuncBody<'db>,
-        staged_params: &[bool],
+        staged_params: &[Option<ComptimeBindingOrigin>],
     ) -> ComptimeCheckResult<'db> {
         let param_requirements = self
             .root_sig
@@ -233,7 +266,7 @@ impl<'db> ComptimeChecker<'db> {
         body: FuncBody<'db>,
         params: &[FuncParam<'db>],
         requirements: &[bool],
-        staged: &[bool],
+        staged: &[Option<ComptimeBindingOrigin>],
     ) {
         for (index, param) in params.iter().enumerate() {
             let Some(name) = param_name(self.db, param).map(str::to_owned) else {
@@ -243,13 +276,13 @@ impl<'db> ComptimeChecker<'db> {
                 body,
                 index: hir_nameres::ParamIndex::from_usize(index),
             });
-            if staged.get(index).copied().unwrap_or(false)
+            if let Some(origin) = staged.get(index).copied().flatten()
                 && let FuncParam::Typed { name: ident, .. } | FuncParam::Untyped { name: ident, .. } =
                     param
             {
                 let declaration = LabelSpan::from_span(self.db, ident.span(self.db));
                 self.staged_bindings
-                    .insert(key, (name.clone(), declaration));
+                    .insert(key, (name.clone(), declaration, origin));
             }
             let value = if requirements.get(index).copied().unwrap_or(false)
                 || self.current_return_comptime
@@ -290,7 +323,19 @@ impl<'db> ComptimeChecker<'db> {
             } => {
                 let declared_comptime = comptime.is_some()
                     || self.semantic_type_ref_requires_comptime(ty.as_ref().copied());
-                let staged = comptime.is_some() || self.semantic_type_ref_is_staged(*ty);
+                // A binding of `comptime` type: annotated `comptime<T>` or
+                // marked, of a type known only while compiling (`integer`,
+                // `string`), or without annotation and of such a type by
+                // its initializer.
+                let staged = if comptime.is_some() || self.semantic_type_ref_is_staged(*ty) {
+                    Some(ComptimeBindingOrigin::Declared)
+                } else if declared_comptime {
+                    Some(ComptimeBindingOrigin::ComptimeOnlyType)
+                } else if ty.is_none() {
+                    self.inferred_let_origin(body, stmt_id)
+                } else {
+                    None
+                };
                 let init_value = init
                     .map(|expr| self.classify_expr(body, expr))
                     .unwrap_or(ComptimeValue::Deferred);
@@ -322,10 +367,10 @@ impl<'db> ComptimeChecker<'db> {
                     body,
                     stmt: stmt_id,
                 };
-                if staged {
+                if let Some(origin) = staged {
                     let declaration = LabelSpan::from_span(self.db, name.span(self.db));
                     self.staged_bindings
-                        .insert(key, (name_text.clone(), declaration));
+                        .insert(key, (name_text.clone(), declaration, origin));
                 }
                 self.bindings.insert(key, value);
                 self.add_name(name_text, key);
@@ -732,11 +777,22 @@ impl<'db> ComptimeChecker<'db> {
         let staged = params
             .iter()
             .map(|param| match param {
-                FuncParam::Typed { comptime, ty, .. } => {
-                    comptime.is_some() || self.semantic_type_ref_is_staged(Some(*ty))
+                FuncParam::Typed { comptime, ty, .. }
+                    if comptime.is_some() || self.semantic_type_ref_is_staged(Some(*ty)) =>
+                {
+                    Some(ComptimeBindingOrigin::Declared)
                 }
-                FuncParam::Untyped { comptime, .. } => comptime.is_some(),
-                FuncParam::Error { .. } => false,
+                FuncParam::Typed { ty, .. }
+                    if self.semantic_type_ref_requires_comptime(Some(*ty)) =>
+                {
+                    Some(ComptimeBindingOrigin::ComptimeOnlyType)
+                }
+                FuncParam::Untyped {
+                    comptime: Some(_), ..
+                } => Some(ComptimeBindingOrigin::Declared),
+                FuncParam::Typed { .. } | FuncParam::Untyped { .. } | FuncParam::Error { .. } => {
+                    None
+                }
             })
             .collect::<Vec<_>>();
         let return_requirement = self.semantic_type_ref_requires_comptime(ret);
@@ -783,6 +839,39 @@ impl<'db> ComptimeChecker<'db> {
         )
     }
 
+    /// Why a `let` without annotation is of `comptime` type, by its inferred
+    /// type: `comptime<T>` from its initializer, or a type known only while
+    /// compiling.
+    fn inferred_let_origin(
+        &self,
+        body: FuncBody<'db>,
+        stmt: Id<Stmt<'db>>,
+    ) -> Option<ComptimeBindingOrigin> {
+        let ty = *self.binding_tys.as_ref()?.lets.get(&(body, stmt))?;
+        let ty = self.normalize_ty(ty);
+        if matches!(ty.kind(self.db), TyKind::Comptime(_)) {
+            Some(ComptimeBindingOrigin::Initializer)
+        } else if ty_requires_comptime(self.db, ty) {
+            Some(ComptimeBindingOrigin::ComptimeOnlyType)
+        } else {
+            None
+        }
+    }
+
+    /// Whether a pattern name is of `comptime` type: bound over a scrutinee
+    /// of `comptime` type (inference gives it `comptime<F>`).
+    fn pattern_is_staged(&self, body: FuncBody<'db>, pat: Id<Pat<'db>>) -> bool {
+        self.binding_tys
+            .as_ref()
+            .and_then(|tys| tys.pats.get(&(body, pat)))
+            .is_some_and(|ty| matches!(self.normalize_ty(*ty).kind(self.db), TyKind::Comptime(_)))
+    }
+
+    fn normalize_ty(&self, ty: Ty<'db>) -> Ty<'db> {
+        let mut normalizer = AliasNormalizer::new(self.db, self.hir_module, &self.item_resolutions);
+        normalizer.normalize_ty(ty)
+    }
+
     /// The binding an assignment's place is rooted at, through field
     /// projections at any depth.
     fn assignment_root_key(
@@ -803,13 +892,15 @@ impl<'db> ComptimeChecker<'db> {
         span: LabelSpan,
         key: Option<ComptimeBindingKey<'db>>,
     ) -> bool {
-        let Some((name, declaration)) = key.and_then(|key| self.staged_bindings.get(&key)) else {
+        let Some((name, declaration, origin)) = key.and_then(|key| self.staged_bindings.get(&key))
+        else {
             return false;
         };
         self.diagnostics.push(TypeckDiagnostic::ComptimeAssignment {
             span,
             declaration: declaration.clone(),
             name: name.clone(),
+            origin: *origin,
         });
         true
     }
@@ -872,6 +963,17 @@ impl<'db> ComptimeChecker<'db> {
         match &body.pats(self.db).get(pat).kind {
             PatKind::Var(name) => {
                 let key = ComptimeBindingKey::Pattern { body, pat };
+                if self.pattern_is_staged(body, pat) {
+                    let declaration = LabelSpan::from_span(self.db, name.span(self.db));
+                    self.staged_bindings.insert(
+                        key,
+                        (
+                            ident_text(self.db, name),
+                            declaration,
+                            ComptimeBindingOrigin::Pattern,
+                        ),
+                    );
+                }
                 self.bindings.insert(key, value);
                 self.add_name(ident_text(self.db, name), key);
             }
@@ -1411,8 +1513,49 @@ impl<'db> TypeckDiagnosticCollector<'db> {
         );
         for ctor in adt.ctors(self.db) {
             lowerer.lower_adt_ctor(adt, ctor);
+            self.comptime_fields(&lowerer, ctor);
         }
         self.extend_lowering_diagnostics(&lowerer);
+    }
+
+    /// A field whose declared type is `comptime<T>` at its top, also through
+    /// an alias, is refused at its declaration (`SC0258`): a value is known
+    /// while compiling as a whole. `comptime<T>` inside a type argument is
+    /// not a field's stage and is left alone.
+    fn comptime_fields(&mut self, lowerer: &TypeLowering<'db>, ctor: &AdtCtor<'db>) {
+        let fields = *ctor.fields.atom();
+        let field_refs = match (ctor.field_count, fields.kind(self.db)) {
+            (0, _) => Vec::new(),
+            (1, _) => vec![fields],
+            (_, TypeRefKind::Tuple { elems }) => elems.atom().clone(),
+            _ => Vec::new(),
+        };
+        for (index, field_ref) in field_refs.into_iter().enumerate() {
+            let lowered = lowerer.lower_type(field_ref);
+            let mut normalizer =
+                AliasNormalizer::new(self.db, self.hir_module, &self.item_resolutions);
+            if !matches!(
+                normalizer.normalize_ty(lowered).kind(self.db),
+                TyKind::Comptime(_)
+            ) {
+                continue;
+            }
+            let field = match ctor.field_names.as_ref().and_then(|names| names.get(index)) {
+                Some(name) => format!("field `{}`", (*name.atom()).text(self.db)),
+                None => format!(
+                    "argument {} of constructor `{}`",
+                    index + 1,
+                    (*ctor.name.atom()).text(self.db)
+                ),
+            };
+            self.diagnostics.push(AnyDiagnostic::Typeck(
+                TypeckDiagnostic::ComptimeField {
+                    span: LabelSpan::from_span(self.db, field_ref.span(self.db)),
+                    field,
+                }
+                .lower(),
+            ));
+        }
     }
 
     fn class_signature_items(
@@ -1532,8 +1675,39 @@ impl<'db> TypeckDiagnosticCollector<'db> {
         let staged_params = lowered
             .params
             .iter()
-            .map(|param| matches!(param.kind(self.db), TyKind::Comptime(_)))
+            .map(|param| {
+                if matches!(param.kind(self.db), TyKind::Comptime(_)) {
+                    Some(ComptimeBindingOrigin::Declared)
+                } else if ty_requires_comptime(self.db, *param) {
+                    Some(ComptimeBindingOrigin::ComptimeOnlyType)
+                } else {
+                    None
+                }
+            })
             .collect::<Vec<_>>();
+        // The comptime check reads the inferred types of the body's bindings:
+        // inference runs first, its diagnostics are reported after the
+        // check's, as before.
+        let mut givens = lowered.scheme.body(self.db).preds(self.db).clone();
+        givens.extend(extra_givens.iter().copied());
+        let trait_env = trait_env_with_givens(self.db, self.trait_env, givens);
+        let ctx = BodyTyContext::new(
+            self.hir_module,
+            body_map.clone(),
+            type_vars.clone(),
+            lowered.params,
+            Some(lowered.ret),
+        )
+        .with_param_names(param_names(self.db, sig.params.atom()))
+        .with_ret_display(
+            sig.ret
+                .map(|ret| crate::display::display_type_ref_source(self.db, ret)),
+        )
+        .with_entry_module(self.module)
+        .with_trait_env(trait_env)
+        .with_partial_data(partial_data_entries(&self.env))
+        .with_pre_typeck_desugar(pre_typeck_desugar.clone());
+        let result = infer_body(self.db, body, ctx);
         if let Some(root_sig) = callable_sig_from_semantic_scheme(self.db, sig, lowered.scheme) {
             let ComptimeCheckResult {
                 diagnostics,
@@ -1546,8 +1720,9 @@ impl<'db> TypeckDiagnosticCollector<'db> {
                     body_resolutions: body_map.clone(),
                     item_resolutions: self.item_resolutions.facts(),
                     type_vars: type_vars.clone(),
-                    pre_typeck_desugar: pre_typeck_desugar.clone(),
+                    pre_typeck_desugar,
                     evaluability: self.evaluability.clone(),
+                    binding_tys: Some(InferredBindingTys::from_result(&result)),
                 },
                 function,
                 root_sig,
@@ -1559,26 +1734,6 @@ impl<'db> TypeckDiagnosticCollector<'db> {
                     .map(|diagnostic| AnyDiagnostic::Typeck(diagnostic.lower())),
             );
         }
-        let mut givens = lowered.scheme.body(self.db).preds(self.db).clone();
-        givens.extend(extra_givens.iter().copied());
-        let trait_env = trait_env_with_givens(self.db, self.trait_env, givens);
-        let ctx = BodyTyContext::new(
-            self.hir_module,
-            body_map.clone(),
-            type_vars,
-            lowered.params,
-            Some(lowered.ret),
-        )
-        .with_param_names(param_names(self.db, sig.params.atom()))
-        .with_ret_display(
-            sig.ret
-                .map(|ret| crate::display::display_type_ref_source(self.db, ret)),
-        )
-        .with_entry_module(self.module)
-        .with_trait_env(trait_env)
-        .with_partial_data(partial_data_entries(&self.env))
-        .with_pre_typeck_desugar(pre_typeck_desugar);
-        let result = infer_body(self.db, body, ctx);
         self.latent_comptime_call_diagnostics(body, &body_map, &result);
         self.diagnostics.extend(
             result
@@ -1685,6 +1840,7 @@ impl<'db> TypeckDiagnosticCollector<'db> {
                 type_vars: info.type_vars.clone(),
                 pre_typeck_desugar,
                 evaluability: self.evaluability.clone(),
+                binding_tys: None,
             },
             info.function,
             root_sig,
