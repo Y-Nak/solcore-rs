@@ -209,17 +209,7 @@ pub fn sail_documents<'db>(
     std_db: &dyn Db,
     sha256: &dyn Fn(&[u8]) -> String,
 ) -> Vec<SailDocument> {
-    let mut std = Sections {
-        library: "std".to_owned(),
-        ..Default::default()
-    };
-    // The file snapshot is ordered by logical module key.
-    for (key, &file) in std_db.module_file_snapshot().files(std_db) {
-        let module = parse_file_to_hir(std_db, file).module(std_db);
-        let mut writer = Writer::new(std_db, module);
-        writer.write_module(&key.logical_path, writer.driver.module, &mut std, sha256);
-    }
-    let mut pending = vec![std];
+    let mut pending = vec![std_sections(std_db, sha256)];
 
     let mut writer = Writer::new(db, module);
     let mut by_library = BTreeMap::<String, Vec<(Vec<String>, Module<'db>)>>::new();
@@ -245,6 +235,33 @@ pub fn sail_documents<'db>(
         pending.push(sections);
     }
 
+    finish_documents(pending, sha256)
+}
+
+/// Writes the complete std document alone, as [`sail_documents`] writes it.
+pub fn sail_std_document(std_db: &dyn Db, sha256: &dyn Fn(&[u8]) -> String) -> SailDocument {
+    let mut documents = finish_documents(vec![std_sections(std_db, sha256)], sha256);
+    documents.pop().expect("one document for one library")
+}
+
+fn std_sections(std_db: &dyn Db, sha256: &dyn Fn(&[u8]) -> String) -> Sections {
+    let mut std = Sections {
+        library: "std".to_owned(),
+        ..Default::default()
+    };
+    // The file snapshot is ordered by logical module key.
+    for (key, &file) in std_db.module_file_snapshot().files(std_db) {
+        let module = parse_file_to_hir(std_db, file).module(std_db);
+        let mut writer = Writer::new(std_db, module);
+        writer.write_module(&key.logical_path, writer.driver.module, &mut std, sha256);
+    }
+    std
+}
+
+fn finish_documents(
+    mut pending: Vec<Sections>,
+    sha256: &dyn Fn(&[u8]) -> String,
+) -> Vec<SailDocument> {
     let mut hashes = BTreeMap::<String, String>::new();
     let mut documents = Vec::new();
     while !pending.is_empty() {

@@ -330,6 +330,86 @@ exit {code}
 }
 
 #[test]
+fn prove_writes_std_alone_and_loads_it_for_the_std_package() {
+    // A copy of std's sources whose directory holds the manifest, as std/solcore.toml does.
+    let dir = tempfile::tempdir().unwrap();
+    let std = dir.path().join("std");
+    copy_sol_files(Path::new(STD_ROOT), &std);
+    fs::write(
+        std.join("solcore.toml"),
+        "[package]\nname = 'std'\nlibrary = 'std'\n",
+    )
+    .unwrap();
+    let proofs = std.join("proofs");
+    fs::create_dir(&proofs).unwrap();
+
+    let output = run(prove(&proofs).arg("--no-build"));
+    assert_success(&output);
+    assert_eq!(stderr(&output), "solcore prove: 2 files written\n");
+    let sol = proofs.join(".solcore/Sol");
+    assert_names(&sol, &["Std.lean", "std.sail.json"]);
+    let text = fs::read_to_string(sol.join("std.sail.json")).unwrap();
+    assert_eq!(text, include_str!("fixtures/sail/std.sail.json"));
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    let hash = doc["hash"].as_str().unwrap();
+    assert_eq!(
+        fs::read_to_string(sol.join("Std.lean")).unwrap(),
+        format!(
+            "import Solcore.Prove.Project.Load\n\nsolcore_load_project Sol.Std from \"std.sail.json\" hash \"{hash}\"\n"
+        )
+    );
+
+    // `--std-root` replaces the manifest's directory: a changed body changes the document.
+    let edited = dir.path().join("edited");
+    copy_sol_files(Path::new(STD_ROOT), &edited);
+    let source = fs::read_to_string(edited.join("std.sol")).unwrap();
+    let changed = source.replace(
+        "        case false {\n            return true;\n        }\n        case true {\n            return false;",
+        "        case false {\n            return false;\n        }\n        case true {\n            return false;",
+    );
+    assert_ne!(changed, source);
+    fs::write(edited.join("std.sol"), changed).unwrap();
+    let output = run(prove(&proofs)
+        .arg("--no-build")
+        .arg("--std-root")
+        .arg(&edited));
+    assert_success(&output);
+    assert_eq!(stderr(&output), "solcore prove: 2 files written\n");
+    let doc: Value = serde_json::from_slice(&fs::read(sol.join("std.sail.json")).unwrap()).unwrap();
+    assert_ne!(doc["hash"].as_str().unwrap(), hash);
+}
+
+#[test]
+fn prove_refuses_an_entry_or_libraries_for_the_std_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for (config, diagnostic) in [
+        (
+            "library = 'std'\nentry = 'std.sol'",
+            "`package.entry` is not allowed for std",
+        ),
+        (
+            "library = 'std'\n[libraries]\nextra = 'libs/extra'",
+            "`libraries` is not allowed for std",
+        ),
+        (
+            "library = 'other'",
+            "`package.library` must be \"main\" or \"std\"",
+        ),
+    ] {
+        fs::write(
+            root.join("solcore.toml"),
+            format!("[package]\nname = 'std'\n{config}\n"),
+        )
+        .unwrap();
+        let output = run(prove(root).arg("--no-build"));
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stderr(&output).contains(diagnostic), "{}", stderr(&output));
+        assert!(!root.join("proofs/.solcore").exists());
+    }
+}
+
+#[test]
 fn cli_help_documents_prove_and_emit_sail() {
     let project = project();
     let general = run(cli(project.path()).arg("--help"));
@@ -356,6 +436,20 @@ fn project() -> TempDir {
     fs::write(root.join("proofs/lakefile.toml"), LAKEFILE).unwrap();
     fs::write(root.join("proofs/lean-toolchain"), LEAN_TOOLCHAIN).unwrap();
     project
+}
+
+fn copy_sol_files(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap();
+        // std's own proofs project holds no module.
+        if path.is_dir() && name != "proofs" {
+            copy_sol_files(&path, &to.join(name));
+        } else if path.extension().is_some_and(|extension| extension == "sol") {
+            fs::copy(&path, to.join(name)).unwrap();
+        }
+    }
 }
 
 fn cli(dir: &Path) -> Command {

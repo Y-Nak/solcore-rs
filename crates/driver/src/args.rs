@@ -76,7 +76,21 @@ impl Args {
         external_roots: Vec<(String, PathBuf)>,
     ) -> Result<Self, String> {
         validate_input(&input)?;
-        Ok(Self {
+        Ok(Self::prove_defaults(input, std_root, external_roots))
+    }
+
+    /// The options for std's own proofs: std is compiled alone, so `input` names its root
+    /// and no entry is read.
+    pub(crate) fn for_std_prove(std_root: PathBuf) -> Self {
+        Self::prove_defaults(std_root.clone(), Some(std_root), Vec::new())
+    }
+
+    fn prove_defaults(
+        input: PathBuf,
+        std_root: Option<PathBuf>,
+        external_roots: Vec<(String, PathBuf)>,
+    ) -> Self {
+        Self {
             input,
             main_root: None,
             std_root,
@@ -98,7 +112,7 @@ impl Args {
             emit_sonatina: None,
             emit_yul_object: None,
             specialize_options: specialize::SpecializeOptions::default(),
-        })
+        }
     }
 }
 

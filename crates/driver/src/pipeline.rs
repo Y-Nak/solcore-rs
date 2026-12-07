@@ -16,7 +16,7 @@ use crate::{
         absolutize, module_fs_snapshot_for_roots, resolve_main_root, resolve_std_root,
         source_file_for_path,
     },
-    prove::ProofBuild,
+    prove::{ProofBuild, ProveTarget},
     trace::init_tracing,
 };
 
@@ -31,7 +31,14 @@ pub(crate) fn run_compiler() {
     let (args, proof_build) = match parse_args(raw_args) {
         Ok(ParsedArgs::Run(args)) => (*args, None),
         Ok(ParsedArgs::Prove(options)) => match ProofBuild::configure(options) {
-            Ok((args, proof_build)) => (args, Some(proof_build)),
+            Ok(ProveTarget::Program(args, proof_build)) => (*args, Some(proof_build)),
+            Ok(ProveTarget::Std(std_root, proof_build)) => match proof_build.run_std(&std_root) {
+                Ok(code) => std::process::exit(code),
+                Err(message) => {
+                    eprintln!("{message}");
+                    std::process::exit(1);
+                }
+            },
             Err(message) => {
                 eprintln!("{message}");
                 std::process::exit(1);

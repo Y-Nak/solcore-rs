@@ -83,23 +83,38 @@ pub(crate) fn sail_documents(
     entry_file: SourceFile,
     args: &Args,
 ) -> Result<Vec<specialize::SailDocument>, String> {
+    let module = parser::parse_file_to_hir(db, entry_file).module(db);
+    let std_db = checked_sail_std(db.module_tree().std_root(db), args)?;
+    Ok(specialize::sail_documents(db, module, &std_db, &sha256))
+}
+
+/// Writes std's document alone, for a package that is std itself.
+pub(crate) fn sail_std_document(
+    std_root: &Path,
+    args: &Args,
+) -> Result<specialize::SailDocument, String> {
+    let std_db = checked_sail_std(std_root, args)?;
+    Ok(specialize::sail_std_document(&std_db, &sha256))
+}
+
+fn sha256(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
 
-    let module = parser::parse_file_to_hir(db, entry_file).module(db);
-    let sha256 = |bytes: &[u8]| {
-        Sha256::digest(bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    };
-    let std_db = load_sail_std(db.module_tree().std_root(db))?;
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn checked_sail_std(std_root: &Path, args: &Args) -> Result<DriverDb, String> {
+    let std_db = load_sail_std(std_root)?;
     check_sail_std(&std_db).map_err(|(module, diagnostics)| {
         format!(
             "cannot emit SAIL document for {module}:\n{}",
             render_diagnostics(&std_db, &diagnostics, args),
         )
     })?;
-    Ok(specialize::sail_documents(db, module, &std_db, &sha256))
+    Ok(std_db)
 }
 
 fn check_sail_std(db: &DriverDb) -> Result<(), (String, Vec<Diagnostic>)> {

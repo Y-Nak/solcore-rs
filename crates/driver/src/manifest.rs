@@ -8,9 +8,18 @@ use toml_edit::{Document, Item, TableLike};
 use crate::paths::absolutize;
 
 pub(crate) struct Manifest {
-    pub(crate) entry: PathBuf,
+    pub(crate) package: Package,
     pub(crate) proof_dir: PathBuf,
-    pub(crate) libraries: Vec<(String, PathBuf)>,
+}
+
+/// What the package compiles: a program from its entry, or std itself.
+pub(crate) enum Package {
+    Main {
+        entry: PathBuf,
+        libraries: Vec<(String, PathBuf)>,
+    },
+    /// `package.library = "std"`: the manifest's directory is std's root.
+    Std { root: PathBuf },
 }
 
 impl Manifest {
@@ -32,7 +41,7 @@ impl Manifest {
         check_keys(top, "", &["package", "libraries", "prove"])?;
 
         let package = table(top, "package")?.ok_or("missing [package] table")?;
-        check_keys(package, "package.", &["name", "entry"])?;
+        check_keys(package, "package.", &["name", "entry", "library"])?;
         if package
             .get("name")
             .and_then(Item::as_str)
@@ -40,7 +49,14 @@ impl Manifest {
         {
             return Err("`package.name` must be a nonempty string".to_owned());
         }
-        let entry = resolve_path(root, package.get("entry"), "package.entry", "src/main.sol")?;
+        let is_std = match package.get("library") {
+            None => false,
+            Some(item) => match item.as_str() {
+                Some("main") => false,
+                Some("std") => true,
+                _ => return Err("`package.library` must be \"main\" or \"std\"".to_owned()),
+            },
+        };
 
         let prove = table(top, "prove")?;
         if let Some(prove) = prove {
@@ -53,18 +69,29 @@ impl Manifest {
             "proofs",
         )?;
 
-        let mut libraries = Vec::new();
-        if let Some(table) = table(top, "libraries")? {
-            for (name, item) in table.iter() {
-                let path = resolve_path(root, Some(item), &format!("libraries.{name}"), "")?;
-                libraries.push((name.to_owned(), path));
+        let package = if is_std {
+            // std depends on no library and has no entry: every module under its root is std.
+            if package.contains_key("entry") {
+                return Err("`package.entry` is not allowed for std".to_owned());
             }
-        }
-        Ok(Self {
-            entry,
-            proof_dir,
-            libraries,
-        })
+            if top.contains_key("libraries") {
+                return Err("`libraries` is not allowed for std".to_owned());
+            }
+            let root =
+                absolutize(root).map_err(|err| format!("failed to resolve std root: {err}"))?;
+            Package::Std { root }
+        } else {
+            let entry = resolve_path(root, package.get("entry"), "package.entry", "src/main.sol")?;
+            let mut libraries = Vec::new();
+            if let Some(table) = table(top, "libraries")? {
+                for (name, item) in table.iter() {
+                    let path = resolve_path(root, Some(item), &format!("libraries.{name}"), "")?;
+                    libraries.push((name.to_owned(), path));
+                }
+            }
+            Package::Main { entry, libraries }
+        };
+        Ok(Self { package, proof_dir })
     }
 }
 

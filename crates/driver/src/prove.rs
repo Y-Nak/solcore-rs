@@ -11,34 +11,71 @@ use serde_json::{Value, value::RawValue};
 
 use crate::{
     args::{Args, ProveArgs},
-    manifest::Manifest,
+    manifest::{Manifest, Package},
+    paths::absolutize,
 };
 
 pub(crate) struct ProofBuild {
     dir: PathBuf,
     no_build: bool,
+    /// The package is std itself: its loader loads std's document instead of checking it
+    /// against the std that solcore-lean ships.
+    std_package: bool,
+}
+
+/// What `solcore prove` compiles before it writes the proofs' generated files.
+pub(crate) enum ProveTarget {
+    Program(Box<Args>, ProofBuild),
+    /// std's document alone, from std's root.
+    Std(PathBuf, ProofBuild),
 }
 
 impl ProofBuild {
-    pub(crate) fn configure(options: ProveArgs) -> Result<(Args, Self), String> {
+    pub(crate) fn configure(options: ProveArgs) -> Result<ProveTarget, String> {
         let manifest = Manifest::load(options.manifest_path.as_deref())?;
-        validate_library_names(manifest.libraries.iter().map(|(name, _)| name.as_str()))?;
-        let args = Args::for_prove(manifest.entry, options.std_root, manifest.libraries)?;
-        let build = Self {
+        let mut build = Self {
             dir: manifest.proof_dir,
             no_build: options.no_build,
+            std_package: false,
         };
-        Ok((args, build))
+        match manifest.package {
+            Package::Main { entry, libraries } => {
+                validate_library_names(libraries.iter().map(|(name, _)| name.as_str()))?;
+                let args = Args::for_prove(entry, options.std_root, libraries)?;
+                Ok(ProveTarget::Program(Box::new(args), build))
+            }
+            Package::Std { root } => {
+                // `--std-root` stands in for the manifest's directory, as for a program.
+                let root = match options.std_root {
+                    Some(path) => absolutize(&path)
+                        .map_err(|err| format!("failed to resolve `{}`: {err}", path.display()))?,
+                    None => root,
+                };
+                if !root.is_dir() {
+                    return Err(format!("std root `{}` is not a directory", root.display()));
+                }
+                build.std_package = true;
+                Ok(ProveTarget::Std(root, build))
+            }
+        }
+    }
+
+    /// Write std's document and loader for std's own proofs, then build them.
+    pub(crate) fn run_std(&self, std_root: &Path) -> Result<i32, String> {
+        let args = Args::for_std_prove(std_root.to_owned());
+        let document = crate::emit::sail_std_document(std_root, &args)?;
+        self.run(vec![document])
     }
 
     pub(crate) fn run(&self, documents: Vec<specialize::SailDocument>) -> Result<i32, String> {
         let generated_dir = self.dir.join(".solcore");
-        let written = sync_generated_files(&generated_dir, documents).map_err(|err| {
-            format!(
-                "failed to update generated proofs in `{}`: {err}",
-                generated_dir.display()
-            )
-        })?;
+        let written =
+            sync_generated_files(&generated_dir, documents, self.std_package).map_err(|err| {
+                format!(
+                    "failed to update generated proofs in `{}`: {err}",
+                    generated_dir.display()
+                )
+            })?;
         eprintln!("solcore prove: {written} files written");
         if self.no_build {
             return Ok(0);
@@ -131,7 +168,12 @@ fn is_lean_id_rest(ch: char) -> bool {
         || matches!(ch as u32, 0x2080..=0x2089 | 0x2090..=0x209c | 0x1d62..=0x1d6a | 0x2c7c)
 }
 
-fn lean_loader(doc: &specialize::SailDocument, json: &str, segment: &str) -> io::Result<String> {
+fn lean_loader(
+    doc: &specialize::SailDocument,
+    json: &str,
+    segment: &str,
+    std_package: bool,
+) -> io::Result<String> {
     // Read the dependency metadata without deserializing the program trees.
     let header: BTreeMap<&str, &RawValue> = serde_json::from_str(&doc.text)?;
     let format = header
@@ -172,7 +214,7 @@ fn lean_loader(doc: &specialize::SailDocument, json: &str, segment: &str) -> io:
             ));
         }
     };
-    if doc.library == "std" {
+    if doc.library == "std" && !std_package {
         loader.push_str(&format!(
             "import Solcore.Prove.Std\n\nsolcore_check_std hash \"{}\"\n",
             doc.hash
@@ -189,12 +231,16 @@ fn lean_loader(doc: &specialize::SailDocument, json: &str, segment: &str) -> io:
     Ok(loader)
 }
 
-fn sync_generated_files(dir: &Path, documents: Vec<specialize::SailDocument>) -> io::Result<usize> {
+fn sync_generated_files(
+    dir: &Path,
+    documents: Vec<specialize::SailDocument>,
+    std_package: bool,
+) -> io::Result<usize> {
     let mut files = Vec::with_capacity(documents.len() * 2);
     for doc in documents {
         let segment = module_segment(&doc.library);
         let json = format!("{}.sail.json", doc.library);
-        let loader = lean_loader(&doc, &json, &segment)?;
+        let loader = lean_loader(&doc, &json, &segment, std_package)?;
         files.extend([(json, doc.text), (format!("{segment}.lean"), loader)]);
     }
     let expected: BTreeSet<_> = files.iter().map(|(file, _)| OsStr::new(file)).collect();
@@ -303,7 +349,7 @@ mod tests {
             without_body: 0,
             refused: Vec::new(),
         };
-        let error = lean_loader(&doc, "main.sail.json", "Main").unwrap_err();
+        let error = lean_loader(&doc, "main.sail.json", "Main", false).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("solcore.sail/1"));
     }

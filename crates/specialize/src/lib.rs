@@ -28,6 +28,6 @@ pub use ir::{
 };
 pub use specialize::{
     RuntimeFunctionChoiceIssue, SailDocument, SpecializeDiagnostic, SpecializeDiagnosticKind,
-    SpecializeOptions, SpecializeOutput, sail_documents, specialize_module, specialize_name,
-    specialize_prepared_module,
+    SpecializeOptions, SpecializeOutput, sail_documents, sail_std_document, specialize_module,
+    specialize_name, specialize_prepared_module,
 };
