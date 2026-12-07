@@ -3,7 +3,7 @@ import StdProofs.Frame
 
 /-! Word comparison: `gtWord`, `maxWord`, `minWord`. -/
 
-open Solcore Solcore.Prove
+open Solcore Solcore.Prove Solcore.Prove.StdLaws
 
 namespace StdProofs
 open Tactic Frontend SourceInference SourceSemantics Dynamic Eval

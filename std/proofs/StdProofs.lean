@@ -1,4 +1,8 @@
 import StdProofs.Opcodes
+import StdProofs.StringAllocation
+import StdProofs.Outside
+import StdProofs.Values
+import StdProofs.Comparison
 import StdProofs.Frame
 import StdProofs.Bool
 import StdProofs.Word

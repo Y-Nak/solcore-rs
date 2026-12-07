@@ -5,25 +5,15 @@ import StdProofs.Frame
 clean word gives the value, a dirty one reverts with the four bytes of the custom error. Each
 shares its name with its type, and loads under `….function`. -/
 
-open Solcore Solcore.Prove
+open Solcore Solcore.Prove Solcore.Prove.StdLaws
 
 namespace StdProofs
 open Tactic Frontend SourceInference SourceSemantics Dynamic Eval
 open Core (Word)
 
-/-- Evidence by impl `sig` at `types`, with the evidence of its assumptions. -/
-def byImpl (sig : ProgramImplementationSignature) (types : List TypeSystem.Ty)
-    (children : List TraitEvidence) : TraitEvidence :=
-  .implementation (sig.head.applyParameters (sig.parameters.zip types)) (.declaration sig.id) children
-
-/-- The evidence a body's dictionary holds, each by its goal. -/
-def dictionary (entries : List TraitEvidence) : EvidenceEnvironment :=
-  entries.map fun e => (e.goal, e)
-
 set_option quotPrecheck false
-local notation "eqWordEvidence" => byImpl Sol.Std.std.«impl#Eq<word>».signature [] []
+local notation "eqWordEvidence" => discharge Sol.Std.std.«impl#Eq<word>».signature [] []
 
-solcore_prepare Sol.Std.opcodes.eq.definition as EqOp
 solcore_prepare Sol.Std.opcodes.and.definition as AndOp
 solcore_prepare Sol.Std.opcodes.signextend.definition as SignExtendOp
 solcore_prepare Sol.Std.opcodes.shr.definition as ShrOp
@@ -31,7 +21,7 @@ solcore_prepare Sol.Std.std.eqWord.definition as EqWord
 solcore_prepare Sol.Std.std.bandWord.definition as BandWord
 solcore_prepare Sol.Std.std.«impl#Eq<word>».eq.definition as WordEq
 solcore_prepare Sol.Std.std.«impl#BitAnd<word>».band.definition as WordBand
-solcore_prepare Sol.Std.std.ne.definition as NeWord at [.word] with dictionary [eqWordEvidence]
+solcore_prepare Sol.Std.std.ne.definition as NeWord at [.word] with evidenceDictionary [eqWordEvidence]
 solcore_prepare Sol.Std.std.revertWithError.definition as RevertWithError
 solcore_prepare Sol.Std.std.require.definition as Require
 solcore_prepare Sol.Std.unsigned.uint8.function.definition as U8Of
@@ -72,9 +62,10 @@ def dirtyInteger : Word := Word.ofNatModulo 0x6cc54a63
 def dirtyAddress : Word := Word.ofNatModulo 0x7cc04fa7
 def dirtyBytes4 : Word := Word.ofNatModulo 0xf8eff6b3
 
-noncomputable abbrev i8Value (w : Word) : Value := wrapped Sol.Std.signed.int8.id w
-noncomputable abbrev addressValue (w : Word) : Value := wrapped Sol.Std.std.address.id w
-noncomputable abbrev bytes4Value (w : Word) : Value := wrapped Sol.Std.std.bytes4.id w
+noncomputable abbrev i8Value (w : Word) : Value :=
+  .constructed ⟨⟨Sol.Std.signed.int8.id, 0⟩, [], [.word], TypeSystem.Ty.nominal Sol.Std.signed.int8.id []⟩ [.word w]
+noncomputable abbrev bytes4Value (w : Word) : Value :=
+  .constructed ⟨⟨Sol.Std.std.bytes4.id, 0⟩, [], [.word], TypeSystem.Ty.nominal Sol.Std.std.bytes4.id []⟩ [.word w]
 
 /-- The word is a `uint8`: no bit above the low eight. -/
 abbrev U8Clean (w : Word) : Prop := w.bitAnd (Word.ofNatModulo 0xff) = w
@@ -88,11 +79,6 @@ abbrev Bytes4Clean (w : Word) : Prop := w.shiftRight (Word.ofNatModulo 32) = Wor
 section
 variable {p : SourceSemantics.Program} (ext : Sol.Std.program.Extends p)
 include ext
-
-@[solcore_law] theorem eq_op (a b : Word) (h : Heap) :
-    CallOutcome (applyFunction p EqOp.instantiation [] [.word a, .word b]) h
-      (.ok (.word (flagWord (decide (a = b))))) h.evm := by
-  solcore_opcode EqOp at 0
 
 @[solcore_law] theorem and_op (a b : Word) (h : Heap) :
     CallOutcome (applyFunction p AndOp.instantiation [] [.word a, .word b]) h
@@ -138,7 +124,7 @@ include ext
     CallOutcome (applyFunction p RevertOp.instantiation [] [.word (Word.ofNatModulo 28), .word (Word.ofNatModulo 4)]) h
       (.error (.fault (.halted (.revert (Evm.readBytes h.evm.memory 28 4)))))
       {h.evm with memorySize := max h.evm.memorySize 32} := by
-  apply revert_op ext
+  apply OpcodeLaw.revertOp ext
   rfl
 
 @[solcore_law] theorem revertWithError_law (selector : Word) (h : Heap) :
@@ -174,7 +160,7 @@ include ext
       (guardedResult (decide (AddressClean w)) (addressValue w) dirtyAddress)
       (guardedState (decide (AddressClean w)) dirtyAddress h.evm) := by
   by_cases clean : AddressClean w <;>
-    solcore_run AddressOf [guardedResult, guardedState, AddressClean, clean, dirtyAddress]
+    solcore_run AddressOf [guardedResult, guardedState, AddressClean, clean, dirtyAddress, addressValue, wrapped]
 
 @[solcore_law] theorem bytes4Of_law (w : Word) (h : Heap) :
     CallOutcome (applyFunction p Bytes4Of.instantiation [] [.word w]) h

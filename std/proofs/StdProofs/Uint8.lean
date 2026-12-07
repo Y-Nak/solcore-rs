@@ -2,7 +2,7 @@ import StdProofs.Uint256
 
 /-! `std.unsigned`'s `uint8`: its field read and its checked `+`. -/
 
-open Solcore Solcore.Prove
+open Solcore Solcore.Prove Solcore.Prove.StdLaws
 
 namespace StdProofs
 open Tactic Frontend SourceInference SourceSemantics Dynamic Eval
@@ -13,7 +13,8 @@ solcore_prepare Sol.Std.unsigned.«impl#Add<uint8>».add.definition as U8Add
 
 /-- A `uint8` holding the word `w`. The public constructor `uint8(w)` checks the width; the
 private one, used here, does not. -/
-noncomputable abbrev u8Value (w : Word) : Value := wrapped Sol.Std.unsigned.uint8.id w
+noncomputable abbrev u8Value (w : Word) : Value :=
+  .constructed ⟨⟨Sol.Std.unsigned.uint8.id, 0⟩, [], [.word], TypeSystem.Ty.nominal Sol.Std.unsigned.uint8.id []⟩ [.word w]
 
 def u8Max : Word := Word.ofNatModulo 0xff
 

@@ -1,9 +1,10 @@
 import StdProofs.Word
+import StdProofs.Values
 
 /-! `std.panic`, the checked helpers `uAddChecked`, `uSubChecked`, and `uint256`'s
 `Typedef` round trip and checked `add` and `sub`. -/
 
-open Solcore Solcore.Prove
+open Solcore Solcore.Prove Solcore.Prove.StdLaws
 
 namespace StdProofs
 open Tactic Frontend SourceInference SourceSemantics Dynamic Eval
@@ -16,12 +17,6 @@ solcore_prepare Sol.Std.std.«impl#Typedef<uint256,word>».abs.definition as Uin
 solcore_prepare Sol.Std.std.«impl#Typedef<uint256,word>».rep.definition as UintRep
 solcore_prepare Sol.Std.std.«impl#Add<uint256>».add.definition as UintAdd
 solcore_prepare Sol.Std.std.«impl#Sub<uint256>».sub.definition as UintSub
-
-/-- A value of a one-word nominal type, as its constructor builds it. -/
-noncomputable abbrev wrapped (id : Resolved.DeclarationId) (w : Word) : Value :=
-  .constructed ⟨⟨id, 0⟩, [], [.word], TypeSystem.Ty.nominal id []⟩ [.word w]
-
-noncomputable abbrev uintValue (w : Word) : Value := wrapped Sol.Std.std.uint256.id w
 
 /-- The unsigned sum fits in a word. -/
 abbrev AddFits (a b : Word) : Prop := a ≤ a.add b
@@ -72,20 +67,20 @@ include ext
 @[solcore_law] theorem mstore_zero (v : Word) (h : Heap) :
     CallOutcome (applyFunction p Mstore.instantiation [] [.word Word.zero, .word v]) h (.ok .unit)
       { h.evm with memory := Evm.writeWord h.evm.memory 0 v, memorySize := max h.evm.memorySize 32 } := by
-  apply mstore_op ext
+  apply OpcodeLaw.mstore ext
   rfl
 
 @[solcore_law] theorem mstore_four (v : Word) (h : Heap) :
     CallOutcome (applyFunction p Mstore.instantiation [] [.word (Word.ofNatModulo 4), .word v]) h
       (.ok .unit) { h.evm with memory := Evm.writeWord h.evm.memory 4 v, memorySize := max h.evm.memorySize 64 } := by
-  apply mstore_op ext
+  apply OpcodeLaw.mstore ext
   rfl
 
 @[solcore_law] theorem revert_36 (h : Heap) :
     CallOutcome (applyFunction p RevertOp.instantiation [] [.word Word.zero, .word (Word.ofNatModulo 36)]) h
       (.error (.fault (.halted (.revert (Evm.readBytes h.evm.memory 0 36)))))
       {h.evm with memorySize := max h.evm.memorySize 64} := by
-  apply revert_op ext
+  apply OpcodeLaw.revertOp ext
   rfl
 
 @[solcore_law] theorem panic_law (code : Word) (h : Heap) :
@@ -117,7 +112,7 @@ include ext
 
 @[solcore_law] theorem uintRep_law (x : Word) (h : Heap) :
     CallOutcome (invokeBody p (UintRep.body p) [] [uintValue x]) h (.ok (.word x)) h.evm := by
-  solcore_run UintRep
+  solcore_run UintRep [uintValue, wrapped]
 
 @[solcore_law] theorem uintAdd_law (a b : Word) (h : Heap) :
     CallOutcome (invokeBody p (UintAdd.body p) [] [uintValue a, uintValue b]) h

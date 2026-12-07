@@ -11,5 +11,11 @@ solcore prove
 loader to `.solcore/Sol/`, and runs `lake build`. solcore-lean is the sibling checkout
 `../solcore-lean` of this repository, or the directory `SOLCORE_LEAN` names.
 
-`StdProofs.lean` imports one module for each topic. A theorem named `*_every` states what
-every run of a call does: its result and final state, or its revert data.
+`StdProofs.lean` imports every module. A theorem named `*_every` states what every run of a
+call does: its result and final state, or its revert data.
+
+The laws ported from solcore-lean's `Solcore/Prove/Std/Laws` keep their file names
+(`Laws/X.lean` is `StdProofs/X.lean`, `Laws/ABI/X.lean` is `StdProofs/ABI/X.lean`) and their
+names, in namespace `Solcore.Prove.StdLaws`. The base layers are `Opcodes`,
+`StringAllocation`, `Outside` and `Values`. Each assembly wrapper of `std.opcodes` is prepared
+once and has one law tagged `@[solcore_law]`.

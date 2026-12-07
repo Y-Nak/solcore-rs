@@ -4,7 +4,7 @@ import StdProofs.Widths
 assumption of its own, `storage<word>: CanWrite<word>`, which its caller proves and its body
 uses to call `CanWrite.write`. -/
 
-open Solcore Solcore.Prove
+open Solcore Solcore.Prove Solcore.Prove.StdLaws
 
 namespace StdProofs
 open Tactic Frontend SourceInference SourceSemantics Dynamic Eval
@@ -17,8 +17,6 @@ local notation "canWrite" =>
 local notation "writeEvidence" => TraitEvidence.implementation canWrite
   (.declaration Sol.Std.std.«impl#CanWrite<storage(word),word>».id) []
 
-solcore_prepare Sol.Std.opcodes.sload.definition as SloadOp
-solcore_prepare Sol.Std.opcodes.sstore.definition as SstoreOp
 solcore_prepare Sol.Std.std.«impl#StorageType<word>».load.definition as Read
 solcore_prepare Sol.Std.std.«impl#StorageType<word>».store.definition as Write
 solcore_prepare Sol.Std.std.«impl#Typedef<storage($0),word>».rep.definition as Slot at [.word]
@@ -36,15 +34,6 @@ noncomputable abbrev slotRef (k : Word) : Value :=
 section
 variable {p : SourceSemantics.Program} (ext : Sol.Std.program.Extends p)
 include ext
-
-@[solcore_law] theorem sload_op (k : Word) (h : Heap) :
-    CallOutcome (applyFunction p SloadOp.instantiation [] [.word k]) h (.ok (.word (h.evm.storage k))) h.evm := by
-  solcore_opcode SloadOp at 0 [Evm.sload]
-
-@[solcore_law] theorem sstore_op (k v : Word) (h : Heap) :
-    CallOutcome (applyFunction p SstoreOp.instantiation [] [.word k, .word v]) h (.ok .unit)
-      (Evm.sstore k v h.evm) := by
-  solcore_opcode SstoreOp at 0
 
 @[solcore_law] theorem read_law (k : Word) (h : Heap) :
     CallOutcome (invokeBody p (Read.body p) [] [.word k]) h (.ok (.word (h.evm.storage k))) h.evm := by

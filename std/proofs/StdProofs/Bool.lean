@@ -1,8 +1,9 @@
-import StdProofs.Opcodes
+import StdProofs.Comparison
+import StdProofs.Frame
 
 /-! The booleans of `std`: `not`, `and`, `or`, `tobool`, `frombool`. -/
 
-open Solcore Solcore.Prove
+open Solcore Solcore.Prove Solcore.Prove.StdLaws
 
 namespace StdProofs
 open Tactic Frontend SourceInference SourceSemantics Dynamic Eval
