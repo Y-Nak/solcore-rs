@@ -188,6 +188,14 @@ fn format_abi_collection_error(error: compiler::AbiCollectionError) -> String {
     }
 }
 
+/// Whether a backend runs, and with it the compile-time evaluator.
+pub(crate) fn backend_requested(args: &Args) -> bool {
+    args.emit_hull.is_some()
+        || args.emit_yul.is_some()
+        || args.emit_sonatina.is_some()
+        || args.emit_sail_objects
+}
+
 /// `documents` are the SAIL documents written in this run, which the object
 /// sidecar names; `entry_path` is the entry module's logical path.
 pub(crate) fn maybe_emit_backend_outputs(
@@ -197,11 +205,7 @@ pub(crate) fn maybe_emit_backend_outputs(
     documents: &[specialize::SailDocument],
     args: &Args,
 ) -> Result<Vec<Diagnostic>, BackendFailure> {
-    if args.emit_hull.is_none()
-        && args.emit_yul.is_none()
-        && args.emit_sonatina.is_none()
-        && !args.emit_sail_objects
-    {
+    if !backend_requested(args) {
         return Ok(Vec::new());
     }
 

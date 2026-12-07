@@ -146,9 +146,9 @@ impl<'db> InferCtx<'db> {
         MemberTarget::Outside
     }
 
-    /// A `let` annotated `comptime<T>` (also through an alias), or a parameter
-    /// of `comptime` type: the bindings whose writes the comptime checker
-    /// refuses (`SC0257`).
+    /// A `let` or a pattern name of `comptime` type (annotated, or by its
+    /// initializer or scrutinee), or a parameter of `comptime` type: the
+    /// bindings whose writes the comptime checker refuses (`SC0257`).
     fn is_staged_binding(&mut self, body: FuncBody<'db>, root: Id<Expr<'db>>) -> bool {
         let staged = |ctx: &mut Self, ty: Option<InferTy<'db>>| {
             ty.is_some_and(|ty| {
@@ -158,12 +158,12 @@ impl<'db> InferCtx<'db> {
         };
         match self.expr_resolutions.get(&(body, root)).cloned() {
             Some(hir_nameres::Resolution::Local(hir_nameres::LocalBinding::Let { body, stmt })) => {
-                let StmtKind::Let { comptime, ty, .. } = &body.stmts(self.db)[stmt].kind else {
-                    return false;
-                };
-                (comptime.is_some() || ty.is_some())
-                    && staged(self, self.let_tys.get(&(body, stmt)).cloned())
+                staged(self, self.let_tys.get(&(body, stmt)).cloned())
             }
+            Some(hir_nameres::Resolution::Local(hir_nameres::LocalBinding::Pattern {
+                body,
+                pat,
+            })) => staged(self, self.pat_tys_for_locals.get(&(body, pat)).cloned()),
             Some(hir_nameres::Resolution::Param(param)) => {
                 let index = param.index.as_u32();
                 let declared = param.body == self.root_body

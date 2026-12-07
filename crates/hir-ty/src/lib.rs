@@ -5,6 +5,7 @@
 //! ena-backed inference state only inside query execution.
 
 pub mod alias;
+pub mod comptime_eval;
 pub mod contract;
 mod coverage;
 pub mod desugar;

@@ -1,12 +1,18 @@
 pragma solcore;
 
 // Bindings that are not of `comptime` type: an assignment to them is not
-// refused by the comptime assignment rule (SC0257), and runs as before.
+// refused by the comptime assignment rule (SC0257), and runs as before. Reads
+// of bindings of `comptime` type without an annotation (a copy, a pattern
+// name, an `integer`) run as before.
 import * from std;
 import * from std.dispatch;
 
 enum Pair {
     Pair(word, word)
+}
+
+enum Box<a> {
+    Box(a)
 }
 
 function takeStatic(comptime s: word) returns (word) {
@@ -20,27 +26,49 @@ function staticFrom(x: word) returns (comptime<word>) {
 }
 
 contract ComptimeAssignmentPins {
-    // A name bound by a pattern over a `comptime` scrutinee is typed unstaged.
-    // #[(5) -> 3]
-    function patternWrite(input: uint256) public returns (uint256) {
+    // A name bound by a pattern over a `comptime` scrutinee is `comptime`:
+    // passed to a `comptime` parameter, also nested, and captured.
+    // #[(5) -> 9]
+    function patternRead(input: uint256) public returns (uint256) {
         let b: comptime<Pair> = Pair(4, 5);
         match (b) {
             case (Pair(n, m)) {
-                n = 3;
-                return uint256(n);
+                return uint256(takeStatic(n) + m);
             }
         }
     }
 
     // #[(5) -> 3]
-    function patternAssemblyWrite(input: uint256) public returns (uint256) {
+    function patternNestedRead(input: uint256) public returns (uint256) {
+        let b: comptime<Box<Pair>> = Box(Pair(1, 2));
+        match (b) {
+            case (Box(Pair(x, y))) {
+                return uint256(takeStatic(x) + takeStatic(y));
+            }
+        }
+    }
+
+    // #[(5) -> 4]
+    function patternCapture(input: uint256) public returns (uint256) {
         let b: comptime<Pair> = Pair(4, 5);
         match (b) {
             case (Pair(n, m)) {
-                assembly {
-                    n := 3
-                }
-                return uint256(n);
+                let g: function () returns (word) = lam () -> word {
+                    return n;
+                };
+                return uint256(g());
+            }
+        }
+    }
+
+    // A name bound over a runtime scrutinee is a runtime local.
+    // #[(5) -> 5]
+    function runtimePatternWrite(input: uint256) public returns (uint256) {
+        let r: Pair = Pair(Typedef.rep(input), 2);
+        match (r) {
+            case (Pair(n, m)) {
+                n = 3;
+                return uint256(n + m);
             }
         }
     }
@@ -65,13 +93,29 @@ contract ComptimeAssignmentPins {
         return uint256(x);
     }
 
-    // A `let` without a `comptime` annotation, initialized from one.
-    // #[(5) -> 3]
+    // A `let` without annotation, initialized from a `comptime` value, read.
+    // #[(5) -> 2]
     function unannotatedCopy(input: uint256) public returns (uint256) {
         let p: comptime<word> = 1;
         let q = p;
+        return uint256(takeStatic(q) + 1);
+    }
+
+    // A runtime copy of a `comptime` value is written as any runtime local.
+    // #[(5) -> 8]
+    function annotatedCopy(input: uint256) public returns (uint256) {
+        let p: comptime<word> = 1;
+        let q: word = p;
         q = 3;
+        q += Typedef.rep(input);
         return uint256(q);
+    }
+
+    // #[(5) -> 4]
+    function integerRead(input: uint256) public returns (uint256) {
+        let i: integer = 3;
+        let j = integerAdd(i, 1);
+        return uint256(wordFromInteger(j));
     }
 
     // #[(5) -> 3]

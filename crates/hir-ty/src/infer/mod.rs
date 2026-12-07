@@ -78,7 +78,8 @@ pub use member_write::{MemberProjection, MemberWrite, MemberWriteValue};
 pub use self::{
     ctx::{body_ty_diagnostics, infer_body},
     diagnostics::{
-        CalleeDiagnostic, ParameterDiagnostic, TypeckDiagnostic, ValueNamespace, ValuePosition,
+        CalleeDiagnostic, ComptimeBindingOrigin, ParameterDiagnostic, TypeckDiagnostic,
+        ValueNamespace, ValuePosition,
     },
     schemes::{
         adt_ctor_scheme, check_module_types, class_method_scheme, field_scheme, function_scheme,

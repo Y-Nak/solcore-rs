@@ -32,8 +32,14 @@ use solcore_specialize::{
 mod checked_closures;
 #[path = "specialize/checked_defaults.rs"]
 mod checked_defaults;
+#[path = "specialize/comptime_evaluability.rs"]
+mod comptime_evaluability;
+#[path = "specialize/comptime_specialization.rs"]
+mod comptime_specialization;
 #[path = "specialize/integer_literals.rs"]
 mod integer_literals;
+#[path = "specialize/known_closure_calls.rs"]
+mod known_closure_calls;
 #[path = "specialize/resource_limits.rs"]
 mod resource_limits;
 #[path = "specialize/runtime_closure_joins.rs"]
