@@ -18,8 +18,7 @@ The laws ported from solcore-lean's `Solcore/Prove/Std/Laws` keep their file nam
 (`Laws/X.lean` is `StdProofs/X.lean`, `Laws/ABI/X.lean` is `StdProofs/ABI/X.lean`) and their
 names, in namespace `Solcore.Prove.StdLaws`. The base layers are `Opcodes`,
 `StringAllocation`, `Outside` and `Values`; `Derive` adds the commands `solcore_derive` and
-`solcore_word_rep`. `WordStorage` holds the laws of a word in storage, whose writes go
-through the write capability `CanWrite`. Each assembly wrapper of `std.opcodes` is prepared
+`solcore_word_rep`. Each assembly wrapper of `std.opcodes` is prepared
 once and has one law tagged `@[solcore_law]`.
 The arithmetic family is `Pure`, `Scalar`, `Comparison`, `Panic`, `Arithmetic` and `Conversion`.
 
@@ -31,3 +30,8 @@ package for `solcore_selector`.
 The generic family is `Generic`, `Instances` and `PairOrder`: laws of generic bodies at every
 admitted type, and the commands `solcore_storage_rep`, `solcore_size_pair`, `solcore_size_sum`,
 `solcore_size_mapping`, `solcore_mapping` and `solcore_pair_order`.
+
+The storage family is `WordStorage`, `Storage`, `Layout`, `Mapping` and `Clear`: a word, a
+`uint256` and an `address` in storage, whose stores and assignments go through the write
+capability `CanWrite` (an address load reverts on a dirty word), `layoutFor` for a field's layout,
+the mappings from `address`, and `clearStorageSlots`.

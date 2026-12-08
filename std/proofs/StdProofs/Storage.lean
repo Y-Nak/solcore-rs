@@ -1,116 +1,103 @@
-import StdProofs.Values
-import StdProofs.Frame
+import StdProofs.Instances
+import StdProofs.WordStorage
+import StdProofs.Conversion
 
-/-! A word in storage: `CanStore<storage<word>, word>`'s `store` and `load`. `store` has an
-assumption of its own, `storage<word>: CanWrite<word>`, which its caller proves and its body
-uses to call `CanWrite.write`. -/
+/-! `uint256` and `address` in storage. A store and an assignment go through the write
+capability `CanWrite`, so they run with the caller's evidence of `storage<t>: CanWrite<t>`. An
+address load calls the checking `address(w)`: a slot whose word has a bit above the low 160
+reverts with `DirtyHigherBitsForAddress()`. -/
 
-open Solcore Solcore.Prove Solcore.Prove.StdLaws
-
-namespace StdProofs
+namespace Solcore.Prove.StdLaws
 open Tactic Frontend SourceInference SourceSemantics Dynamic Eval
 open Core (Word)
 
 set_option quotPrecheck false
-local notation "SWord" => TypeSystem.Ty.nominal Sol.Std.std.storage.id [.word]
-local notation "canWrite" =>
-  (⟨.declaration Sol.Std.std.CanWrite.id, SWord, [.word]⟩ : ProgramPredicate)
-local notation "writeEvidence" => TraitEvidence.implementation canWrite
-  (.declaration Sol.Std.std.«impl#CanWrite<storage(word),word>».id) []
+local notation "Uint" => TypeSystem.Ty.nominal Sol.Std.std.uint256.id []
+local notation "Stored(" t ")" => TypeSystem.Ty.nominal Sol.Std.std.storage.id [t]
+local notation "canWriteUint" =>
+  discharge Sol.Std.std.«impl#CanWrite<storage(uint256),uint256>».signature [] []
+local notation "canWriteAddress" =>
+  discharge Sol.Std.std.«impl#CanWrite<storage(address),address>».signature [] []
 
-solcore_prepare Sol.Std.std.«impl#StorageType<word>».load.definition as Read
-solcore_prepare Sol.Std.std.«impl#StorageType<word>».store.definition as Write
-solcore_prepare Sol.Std.std.«impl#Typedef<storage($0),word>».rep.definition as Slot at [.word]
-solcore_prepare Sol.Std.std.«impl#CanWrite<storage(word),word>».write.definition as WriteWord
-solcore_prepare Sol.Std.std.«impl#CanStore<storage(word),word>».store.definition as StoreWord
-  with [(canWrite, writeEvidence)]
-solcore_prepare Sol.Std.std.«impl#CanStore<storage(word),word>».load.definition as LoadWord
+solcore_prepare Sol.Std.std.«impl#StorageType<uint256>».store.definition as StoreTypeUint
+solcore_prepare Sol.Std.std.«impl#CanWrite<storage(uint256),uint256>».write.definition as WriteUint
+solcore_prepare Sol.Std.std.«impl#CanStore<storage(uint256),uint256>».store.definition as StoreUint
+  with evidenceDictionary [canWriteUint]
 
-/-- The reference to storage slot `k`, holding a word. -/
-noncomputable abbrev slotRef (k : Word) : Value :=
-  .constructed ⟨⟨Sol.Std.std.storage.id, 0⟩, [(⟨Sol.Std.std.storage.id, 0⟩, .constructor (.builtin .word))],
-    [.constructor (.builtin .word)], TypeSystem.Ty.nominal Sol.Std.std.storage.id [.constructor (.builtin .word)]⟩
-    [.word k]
+solcore_prepare Sol.Std.std.«impl#CanStore<storage(address),address>».load.definition as LoadAddress
+solcore_prepare Sol.Std.std.«impl#StorageType<address>».load.definition as TypeLoadAddress
+solcore_prepare Sol.Std.std.«impl#CanStore<storage(uint256),uint256>».load.definition as LoadUint
+solcore_prepare Sol.Std.std.«impl#StorageType<uint256>».load.definition as TypeLoadUint
+solcore_prepare Sol.Std.std.«impl#Assign<$0,$1>».assign.definition as AssignUint at [Stored(Uint), Uint]
+  with evidenceDictionary [canWriteUint]
+
+solcore_storage_rep at addressTy as RepStorageAddress
+solcore_storage_rep at uintTy as RepStoredUint
 
 section
 variable {p : SourceSemantics.Program} (ext : Sol.Std.program.Extends p)
 include ext
 
-@[solcore_law] theorem read_law (k : Word) (h : Heap) :
-    CallOutcome (invokeBody p (Read.body p) [] [.word k]) h (.ok (.word (h.evm.storage k))) h.evm := by
-  solcore_run Read
+@[solcore_law] theorem storeTypeUint_law (k v : Word) (h : Heap) :
+    CallOutcome (invokeBody p (StoreTypeUint.body p) [] [.word k, uintValue v]) h
+      (.ok .unit) (Evm.sstore k v h.evm) := by
+  solcore_run StoreTypeUint
 
-@[solcore_law] theorem write_law (k v : Word) (h : Heap) :
-    CallOutcome (invokeBody p (Write.body p) [] [.word k, .word v]) h (.ok .unit) (Evm.sstore k v h.evm) := by
-  solcore_run Write
+/-- `CanWrite<storage<uint256>, uint256>.write(storage(k), v)` writes `v` to slot `k`. -/
+@[solcore_law] theorem writeUint_law (k v : Word) (h : Heap) :
+    CallOutcome (invokeBody p (WriteUint.body p) [] [storedAt uintTy k, uintValue v]) h
+      (.ok .unit) (Evm.sstore k v h.evm) := by
+  solcore_run WriteUint
 
-@[solcore_law] theorem slot_law (k : Word) (h : Heap) :
-    CallOutcome (invokeBody p (Slot.body p) [] [slotRef k]) h (.ok (.word k)) h.evm := by
-  solcore_run Slot
+@[solcore_law] theorem storeUint_law (k v : Word) (h : Heap) :
+    CallOutcome (invokeBody p (StoreUint.body p) StoreUint.evidence [storedAt uintTy k, uintValue v]) h
+      (.ok .unit) (Evm.sstore k v h.evm) := by
+  solcore_run StoreUint
 
-@[solcore_law] theorem writeWord_law (k v : Word) (h : Heap) :
-    CallOutcome (invokeBody p (WriteWord.body p) [] [slotRef k, .word v]) h (.ok .unit) (Evm.sstore k v h.evm) := by
-  solcore_run WriteWord
+/-- `StorageType<address>.load(k)`: the address in slot `k`, or the revert of `address(w)`. -/
+@[solcore_law] theorem typeLoadAddress_law (k : Word) (h : Heap) :
+    CallOutcome (invokeBody p (TypeLoadAddress.body p) [] [.word k]) h
+      (guardedResult (decide (AddressClean (h.evm.storage k))) (addressValue (h.evm.storage k)) dirtyAddress)
+      (guardedState (decide (AddressClean (h.evm.storage k))) dirtyAddress h.evm) := by
+  by_cases clean : AddressClean (h.evm.storage k) <;>
+    solcore_run TypeLoadAddress [guardedResult, guardedState, AddressClean, clean]
 
-@[solcore_law] theorem storeWord_law (k v : Word) (h : Heap) :
-    CallOutcome (invokeBody p (StoreWord.body p) StoreWord.evidence [slotRef k, .word v]) h (.ok .unit)
-      (Evm.sstore k v h.evm) := by
-  solcore_run StoreWord
+@[solcore_law] theorem loadAddress_law (k : Word) (h : Heap) :
+    CallOutcome (invokeBody p (LoadAddress.body p) [] [storedAt addressTy k]) h
+      (guardedResult (decide (AddressClean (h.evm.storage k))) (addressValue (h.evm.storage k)) dirtyAddress)
+      (guardedState (decide (AddressClean (h.evm.storage k))) dirtyAddress h.evm) := by
+  by_cases clean : AddressClean (h.evm.storage k) <;>
+    solcore_run LoadAddress [guardedResult, guardedState, AddressClean, clean]
 
-@[solcore_law] theorem loadWord_law (k : Word) (h : Heap) :
-    CallOutcome (invokeBody p (LoadWord.body p) [] [slotRef k]) h (.ok (.word (h.evm.storage k))) h.evm := by
-  solcore_run LoadWord
+@[solcore_law] theorem typeLoadUint_law (k : Word) (h : Heap) :
+    CallOutcome (invokeBody p (TypeLoadUint.body p) [] [.word k]) h
+      (.ok (uintValue (h.evm.storage k))) h.evm := by
+  solcore_run TypeLoadUint [wrapped]
 
-theorem storeWord_returns (k v : Word) (s : Evm.State) :
-    Returns p (StoreWord.body p) StoreWord.evidence [slotRef k, .word v] s .unit (Evm.sstore k v s) := by
-  solcore_result StoreWord
+@[solcore_law] theorem loadUint_law (k : Word) (h : Heap) :
+    CallOutcome (invokeBody p (LoadUint.body p) [] [storedAt uintTy k]) h
+      (.ok (uintValue (h.evm.storage k))) h.evm := by
+  solcore_run LoadUint
 
-theorem loadWord_returns (k : Word) (s : Evm.State) :
-    Returns p (LoadWord.body p) [] [slotRef k] s (.word (s.storage k)) s := by
-  solcore_result LoadWord
+@[solcore_law] theorem assignUint_law (k v : Word) (h : Heap) :
+    CallOutcome (invokeBody p (AssignUint.body p) AssignUint.evidence [storedAt uintTy k, uintValue v]) h
+      (.ok .unit) (Evm.sstore k v h.evm) := by
+  solcore_run AssignUint
 end
 
-/-- After `sstore k v`, slot `k` holds `v`. -/
-theorem sstore_slot (k v : Word) (s : Evm.State) : (Evm.sstore k v s).storage k = v :=
-  Evm.sload_sstore_same k v s
+solcore_derive Sol.Std.std.«impl#StorageType<address>».store.definition as StoreTypeAddress
+  | (k v : Word) => [.word k, addressValue v] yields (.ok .unit) leaving (Evm.sstore k v)
 
-/-- After `sstore k v`, every other slot holds what it held. -/
-theorem sstore_other (k j v : Word) (s : Evm.State) (other : j ≠ k) :
-    (Evm.sstore k v s).storage j = s.storage j :=
-  Evm.sload_sstore_other k j v s other
+solcore_derive Sol.Std.std.«impl#CanWrite<storage(address),address>».write.definition as WriteAddress
+  | (k v : Word) => [storedAt addressTy k, addressValue v] yields (.ok .unit) leaving (Evm.sstore k v)
 
-open Determinism in
-local instance : FormAdmission := .withFaults
-open Determinism
-local notation "std" => Sol.Std.program
+solcore_derive Sol.Std.std.«impl#CanStore<storage(address),address>».store.definition as StoreAddress
+  with evidenceDictionary [canWriteAddress]
+  | (k v : Word) => [storedAt addressTy k, addressValue v] yields (.ok .unit) leaving (Evm.sstore k v)
 
-private theorem storeFrame : FrameAdmitted std (StoreWord.body std).context (StoreWord.body std).source :=
-  std_method_frame Sol.Std.std.«impl#CanStore<storage(word),word>».signature
-    Sol.Std.std.«impl#CanStore<storage(word),word>».store.signature Sol.Std.std.CanStore.signature
-    Sol.Std.std.«impl#CanStore<storage(word),word>».store.definition 0
+solcore_derive Sol.Std.std.«impl#Assign<$0,$1>».assign.definition as AssignAddress
+  at [Stored(addressTy), addressTy]
+  with evidenceDictionary [canWriteAddress]
+  | (k v : Word) => [storedAt addressTy k, addressValue v] yields (.ok .unit) leaving (Evm.sstore k v)
 
-private theorem loadFrame : FrameAdmitted std (LoadWord.body std).context (LoadWord.body std).source :=
-  std_method_frame Sol.Std.std.«impl#CanStore<storage(word),word>».signature
-    Sol.Std.std.«impl#CanStore<storage(word),word>».load.signature Sol.Std.std.CanStore.signature
-    Sol.Std.std.«impl#CanStore<storage(word),word>».load.definition 1
-
-/-- Every run of `CanStore.store(storage(k), v)` at `storage<word>`, with its caller's evidence
-of `storage<word>: CanWrite<word>`, returns and leaves the state with slot `k` set to `v`
-(`sstore_slot`) and every other slot as it was (`sstore_other`). -/
-theorem storeWord_every (k v : Word) (s : Evm.State) :
-    EntryReturns std (StoreWord.body std) StoreWord.evidence [slotRef k, .word v] s .unit (Evm.sstore k v s) :=
-  Returns.atEntry Sol.Std.faultCatalog storeFrame rfl (storeWord_returns (.refl _) k v s)
-
-/-- Every run of `CanStore.load(storage(k))` at `storage<word>` returns slot `k` and leaves
-the state as it was. -/
-theorem loadWord_every (k : Word) (s : Evm.State) :
-    EntryReturns std (LoadWord.body std) [] [slotRef k] s (.word (s.storage k)) s :=
-  Returns.atEntry Sol.Std.faultCatalog loadFrame rfl (loadWord_returns (.refl _) k s)
-
-/-- After a store of `v` at slot `k`, every run of `load` at slot `k` returns `v`. -/
-theorem load_after_store_every (k v : Word) (s : Evm.State) :
-    EntryReturns std (LoadWord.body std) [] [slotRef k] (Evm.sstore k v s) (.word v) (Evm.sstore k v s) := by
-  have run := loadWord_every k (Evm.sstore k v s)
-  rwa [sstore_slot] at run
-
-end StdProofs
+end Solcore.Prove.StdLaws

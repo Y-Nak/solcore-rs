@@ -17,3 +17,6 @@ import StdProofs.Instances
 import StdProofs.PairOrder
 import StdProofs.Signatures
 import StdProofs.Storage
+import StdProofs.Layout
+import StdProofs.Mapping
+import StdProofs.Clear
