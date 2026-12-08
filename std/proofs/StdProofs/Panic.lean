@@ -56,7 +56,7 @@ theorem panic_reverts {p} (ext : Sol.Std.program.Extends p) (code : Word) (s : E
   solcore_result Panic
 
 open Determinism in
-local instance : FormAdmission := .withFaults
+local instance panicAdmission : FormAdmission := .withFaults
 open Determinism
 local notation "std" => Sol.Std.program
 

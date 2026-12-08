@@ -236,7 +236,7 @@ end
 @[simp] theorem dirtyBytes4_bytes : errorBytes dirtyBytes4 = [0xf8, 0xef, 0xf6, 0xb3] := by decide +kernel
 
 open Determinism in
-local instance : FormAdmission := .withFaults
+local instance conversionAdmission : FormAdmission := .withFaults
 open Determinism
 local notation "std" => Sol.Std.program
 

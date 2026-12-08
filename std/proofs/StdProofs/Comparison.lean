@@ -172,7 +172,7 @@ theorem frombool_returns (b : Bool) (s : Evm.State) :
 end
 
 open Determinism in
-local instance : FormAdmission := .withFaults
+local instance comparisonAdmission : FormAdmission := .withFaults
 open Determinism
 local notation "std" => Sol.Std.program
 

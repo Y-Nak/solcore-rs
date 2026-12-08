@@ -167,7 +167,7 @@ theorem u8Add_reverts (a b : Word) (s : Evm.State) (over : ¬ U8Fits a b) :
 end
 
 open Determinism in
-local instance : FormAdmission := .withFaults
+local instance arithmeticAdmission : FormAdmission := .withFaults
 open Determinism
 local notation "std" => Sol.Std.program
 private abbrev catalog := Sol.Std.faultCatalog

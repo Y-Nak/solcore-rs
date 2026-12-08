@@ -65,7 +65,7 @@ theorem ne_returns (a b : Int) (s : Evm.State) :
 end
 
 open Determinism in
-local instance : FormAdmission := .withFaults
+local instance pureAdmission : FormAdmission := .withFaults
 open Determinism
 local notation "std" => Sol.Std.program
 
