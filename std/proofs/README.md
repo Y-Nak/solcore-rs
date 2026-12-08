@@ -39,3 +39,6 @@ the mappings from `address`, and `clearStorageSlots`.
 The dispatch family starts with `Invoke`, `Dispatch` and `UnitDispatch`: the prelude's
 `invoke` at `panic`, and `do_exec` at a unit method whose callback faults or returns, ending in
 the RETURN of the unit encoding.
+
+The ABI family begins with `ABI` (`isStatic` at `bool` and `memory<bool>`) and `ABI/Callback`
+(a global function passed through the prelude's `invokable0` to `invokable3`).
