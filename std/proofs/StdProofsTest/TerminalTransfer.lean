@@ -16,13 +16,13 @@ solcore_prepare Sol.Main.main.myrevert.definition as Myrevert
 def messageState (msg : Word) (s : Evm.State) : Evm.State :=
   { s with memory := Evm.writeWord s.memory 0 msg, memorySize := max s.memorySize 32 }
 
-/-- The contract's `caller()` returns `address(res)`, which reverts on a dirty word. -/
+/-- The contract's `caller()` returns `address(res)`, which checks its word; the model's caller
+is always clean (`caller_clean`). -/
 @[solcore_law] theorem caller_law {p} (ext : Sol.Main.program.Extends p) (h : Heap) :
     CallOutcome (applyFunction p Caller.instantiation [] []) h
-      (guardedResult (decide (AddressClean (Evm.caller h.evm))) (addressValue (Evm.caller h.evm)) dirtyAddress)
-      (guardedState (decide (AddressClean (Evm.caller h.evm))) dirtyAddress h.evm) := by
-  by_cases clean : AddressClean (Evm.caller h.evm) <;>
-    solcore_opcode Caller at 0 [wrapped, guardedResult, guardedState, AddressClean, clean]
+      (.ok (addressValue (Evm.caller h.evm))) h.evm := by
+  have clean := caller_clean h.evm
+  solcore_opcode Caller at 0 [wrapped, guardedResult, guardedState, AddressClean, clean]
 
 private theorem storeMessage (msg : Word) (s : Evm.State) :
     Evm.mstore Word.zero msg s = .next none (messageState msg s) := rfl
@@ -67,8 +67,7 @@ def insufficientBalance := Word.ofNatModulo 0x746f6b656e2f696e73756666696369656e
 solcore_prepare Sol.Main.main.MiniERC20.contract["transferFrom"] as Transfer
 
 private theorem insufficient {p : SourceSemantics.Program} (ext : Sol.Main.program.Extends p)
-    (src dst amount : Word) (s : Evm.State) (cleanCaller : AddressClean (Evm.caller s))
-    (low : balanceOf s src < amount) :
+    (src dst amount : Word) (s : Evm.State) (low : balanceOf s src < amount) :
     Reverts p (Transfer.body p) [] [addressValue src, addressValue dst, uintValue amount] s
       (Evm.wordBytes insufficientBalance) := by
   apply reverts_of_found_fault
@@ -76,16 +75,13 @@ private theorem insufficient {p : SourceSemantics.Program} (ext : Sol.Main.progr
   subst s
   have lacks := Fin.not_le.mpr low
   simp only [balanceOf] at lacks
-  solcore_run Transfer [insufficientBalance, lacks, guardedResult, guardedState, AddressClean, cleanCaller]
+  solcore_run Transfer [insufficientBalance, lacks]
 
-/-- `transferFrom` reads `caller()` first: at this std a dirty caller reverts before the balance
-check, so the caller is a clean address. -/
-theorem transferFrom_insufficient_exact (src dst amount : Word) (s : Evm.State)
-    (cleanCaller : AddressClean (Evm.caller s)) (low : balanceOf s src < amount) :
+theorem transferFrom_insufficient_exact (src dst amount : Word) (s : Evm.State) (low : balanceOf s src < amount) :
     EntryRevertsExact Sol.Main.program (Transfer.body Sol.Main.program) []
       [addressValue src, addressValue dst, uintValue amount] s (Evm.wordBytes insufficientBalance) :=
   Reverts.atEntryExact Sol.Main.faultCatalog
     (function_frame Sol.Main.faultCatalog.bodies (functionInstance?_sound (Transfer.instance_eq _ (.refl _))))
-    rfl (insufficient (.refl _) src dst amount s cleanCaller low)
+    rfl (insufficient (.refl _) src dst amount s low)
 
 end Solcore.Prove.StdProofsTest.TerminalTransfer
