@@ -41,4 +41,7 @@ The dispatch family starts with `Invoke`, `Dispatch` and `UnitDispatch`: the pre
 the RETURN of the unit encoding.
 
 The ABI family begins with `ABI` (`isStatic` at `bool` and `memory<bool>`) and `ABI/Callback`
-(a global function passed through the prelude's `invokable0` to `invokable3`).
+(a global function passed through the prelude's `invokable0` to `invokable3`). `ABI/Heads`,
+`ABI/Guards`, `ABI/MemoryGuard`, `ABI/CheckedCall` and `ABI/Reader` hold the static heads, the
+guards before a callback (call value, reader range; a selector's revert is `Conversion`'s
+`errorBytes` and `errorState`), the entry memory and the bounded calldata reader.
