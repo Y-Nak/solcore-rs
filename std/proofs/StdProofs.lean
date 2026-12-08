@@ -4,6 +4,7 @@ import StdProofs.Outside
 import StdProofs.Values
 import StdProofs.Derive
 import StdProofs.WordStorage
+import StdProofs.Strings
 import StdProofs.Frame
 import StdProofs.Pure
 import StdProofs.Scalar
@@ -11,4 +12,5 @@ import StdProofs.Comparison
 import StdProofs.Panic
 import StdProofs.Arithmetic
 import StdProofs.Conversion
+import StdProofs.Signatures
 import StdProofs.Storage

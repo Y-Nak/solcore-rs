@@ -22,3 +22,8 @@ names, in namespace `Solcore.Prove.StdLaws`. The base layers are `Opcodes`,
 through the write capability `CanWrite`. Each assembly wrapper of `std.opcodes` is prepared
 once and has one law tagged `@[solcore_law]`.
 The arithmetic family is `Pure`, `Scalar`, `Comparison`, `Panic`, `Arithmetic` and `Conversion`.
+
+`Strings` holds std's string literals, `revertLit` and `Error` from a string. `Signatures` holds
+method spellings and selectors. A selector's arguments are spelled through `MethodFields`:
+`solcore_fields_leaf`, `solcore_fields_pair` and `solcore_fields_tuple` build the arguments'
+package for `solcore_selector`.
