@@ -3,6 +3,7 @@ import StdProofs.StringAllocation
 import StdProofs.Outside
 import StdProofs.Values
 import StdProofs.Derive
+import StdProofs.WordStorage
 import StdProofs.Frame
 import StdProofs.Pure
 import StdProofs.Scalar
