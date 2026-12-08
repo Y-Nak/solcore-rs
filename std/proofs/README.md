@@ -17,5 +17,6 @@ call does: its result and final state, or its revert data.
 The laws ported from solcore-lean's `Solcore/Prove/Std/Laws` keep their file names
 (`Laws/X.lean` is `StdProofs/X.lean`, `Laws/ABI/X.lean` is `StdProofs/ABI/X.lean`) and their
 names, in namespace `Solcore.Prove.StdLaws`. The base layers are `Opcodes`,
-`StringAllocation`, `Outside` and `Values`. Each assembly wrapper of `std.opcodes` is prepared
+`StringAllocation`, `Outside` and `Values`; `Derive` adds the commands `solcore_derive` and
+`solcore_word_rep`. Each assembly wrapper of `std.opcodes` is prepared
 once and has one law tagged `@[solcore_law]`.
