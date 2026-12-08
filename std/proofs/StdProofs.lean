@@ -38,3 +38,6 @@ import StdProofs.ABI.Pairs
 import StdProofs.ABI.Arguments
 import StdProofs.ABI.Wire
 import StdProofs.ABI.Truncated
+import StdProofs.EntryFallback
+import StdProofs.EntryWire
+import StdProofs.EntryDispatch
