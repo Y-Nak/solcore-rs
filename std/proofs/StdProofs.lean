@@ -20,3 +20,6 @@ import StdProofs.Storage
 import StdProofs.Layout
 import StdProofs.Mapping
 import StdProofs.Clear
+import StdProofs.Invoke
+import StdProofs.Dispatch
+import StdProofs.UnitDispatch
