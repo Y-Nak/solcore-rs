@@ -3,11 +3,11 @@ import StdProofs.StringAllocation
 import StdProofs.Outside
 import StdProofs.Values
 import StdProofs.Derive
-import StdProofs.Comparison
 import StdProofs.Frame
-import StdProofs.Bool
-import StdProofs.Word
-import StdProofs.Uint256
-import StdProofs.Uint8
-import StdProofs.Widths
+import StdProofs.Pure
+import StdProofs.Scalar
+import StdProofs.Comparison
+import StdProofs.Panic
+import StdProofs.Arithmetic
+import StdProofs.Conversion
 import StdProofs.Storage

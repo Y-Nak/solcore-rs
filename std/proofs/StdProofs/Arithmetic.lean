@@ -1,35 +1,49 @@
-import StdProofs.Word
-import StdProofs.Values
+import StdProofs.Panic
 
-/-! `std.panic`, the checked helpers `uAddChecked`, `uSubChecked`, and `uint256`'s
-`Typedef` round trip and checked `add` and `sub`. -/
+/-! Checked arithmetic: `uAddChecked`, `uSubChecked`, `uint256`'s `Typedef` round trip, `+`, `-`,
+`maxVal` (also through `Num`), and `uint8`'s field read and `+`. -/
 
-open Solcore Solcore.Prove Solcore.Prove.StdLaws
-
-namespace StdProofs
+namespace Solcore.Prove.StdLaws
 open Tactic Frontend SourceInference SourceSemantics Dynamic Eval
 open Core (Word)
 
-solcore_prepare Sol.Std.std.panic.definition as Panic
-solcore_prepare Sol.Std.std.uAddChecked.definition as CheckedAdd
-solcore_prepare Sol.Std.std.uSubChecked.definition as CheckedSub
-solcore_prepare Sol.Std.std.«impl#Typedef<uint256,word>».abs.definition as UintAbs
-solcore_prepare Sol.Std.std.«impl#Typedef<uint256,word>».rep.definition as UintRep
-solcore_prepare Sol.Std.std.«impl#Add<uint256>».add.definition as UintAdd
-solcore_prepare Sol.Std.std.«impl#Sub<uint256>».sub.definition as UintSub
+set_option quotPrecheck false
+local notation "Uint" => TypeSystem.Ty.nominal Sol.Std.std.uint256.id []
+local notation "addUint" => discharge Sol.Std.std.«impl#Add<uint256>».signature [] []
+local notation "subUint" => discharge Sol.Std.std.«impl#Sub<uint256>».signature [] []
+local notation "boundedUint" => discharge Sol.Std.std.«impl#Bounded<uint256>».signature [] []
+local notation "eqUint" => discharge Sol.Std.std.«impl#Eq<uint256>».signature [] []
+local notation "ordUint" => discharge Sol.Std.std.«impl#Ord<uint256>».signature [] [eqUint]
+local notation "typedefUint" => discharge Sol.Std.std.«impl#Typedef<uint256,word>».signature [] []
+-- Dispatch supplies the trait superclasses, the written impl premises and their superclass evidence.
+local notation "numSupers" => [addUint, subUint, boundedUint, eqUint, ordUint, typedefUint]
 
-/-- The unsigned sum fits in a word. -/
+solcore_prepare Sol.Std.std.«impl#Num<$0>».add.definition as NumAdd at [Uint]
+  with evidenceDictionary (numSupers ++ numSupers ++ numSupers)
+solcore_prepare Sol.Std.std.«impl#Add<uint256>».add.definition as UintAdd
+solcore_prepare Sol.Std.std.«impl#Typedef<uint256,word>».abs.definition as UintAbs
+solcore_prepare Sol.Std.std.uAddChecked.definition as CheckedAdd
+solcore_prepare Sol.Std.std.«impl#Num<$0>».maxVal.definition as NumMax at [Uint]
+  with evidenceDictionary (numSupers ++ numSupers ++ numSupers)
+solcore_prepare Sol.Std.std.«impl#Bounded<uint256>».maxVal.definition as UintMax
+solcore_prepare Sol.Std.std.«impl#Sub<uint256>».sub.definition as UintSub
+solcore_prepare Sol.Std.std.uSubChecked.definition as CheckedSub
+solcore_prepare Sol.Std.unsigned.«impl#Typedef<uint8,word>».rep.definition as U8Rep
+solcore_prepare Sol.Std.unsigned.«impl#Add<uint8>».add.definition as U8Add
+
+/-- The unsigned wrapped sum is at least its first addend exactly when addition fits. -/
 abbrev AddFits (a b : Word) : Prop := a ≤ a.add b
 /-- The unsigned difference does not go below zero. -/
 abbrev SubFits (a b : Word) : Prop := b ≤ a
 
-def panicSelector : Word := (Word.ofNatModulo 0x4e487b71).shiftLeft (Word.ofNatModulo 224)
-/-- Solidity's `Panic(uint256)` revert data. -/
-def panicBytes (code : Word) : Evm.Bytes := [0x4e, 0x48, 0x7b, 0x71] ++ Evm.wordBytes code
-/-- Memory after `panic` wrote its selector and code. -/
-def panicState (code : Word) (s : Evm.State) : Evm.State :=
-  { s with memory := Evm.writeWord (Evm.writeWord s.memory 0 panicSelector) 4 code,
-           memorySize := max s.memorySize 64 }
+theorem addFits_iff (a b : Word) : AddFits a b ↔ a.val + b.val < Core.wordModulus := by
+  change a.val ≤ (a.val + b.val) % Core.wordModulus ↔ _
+  by_cases fits : a.val + b.val < Core.wordModulus
+  · simp [Nat.mod_eq_of_lt fits, fits]
+  · have ha := a.isLt
+    have hb := b.isLt
+    rw [Nat.mod_eq_sub_mod (Nat.le_of_not_lt fits), Nat.mod_eq_of_lt (by omega)]
+    omega
 
 def arithmeticCode := Word.ofNatModulo 17
 def checkedResult (fits : Bool) (v : Value) : Except Stop Value :=
@@ -37,21 +51,15 @@ def checkedResult (fits : Bool) (v : Value) : Except Stop Value :=
 def checkedState (fits : Bool) (s : Evm.State) : Evm.State :=
   if fits then s else panicState arithmeticCode s
 
-private theorem panic_read (mem : Nat → Evm.Byte) (code : Word) :
-    Evm.readBytes (Evm.writeWord (Evm.writeWord mem 0 panicSelector) 4 code) 0 36 = panicBytes code := by
-  have four : (Evm.wordBytes panicSelector).take 4 = [0x4e, 0x48, 0x7b, 0x71] := by decide +kernel
-  unfold panicBytes
-  rw [← four]
-  apply List.ext_getElem
-  · simp
-  · intro i left _
-    have inside : i < 36 := by simpa using left
-    by_cases firstFour : i < 4
-    · rw [List.getElem_append_left (by simpa using firstFour)]
-      have first : i < 32 := by omega
-      simp [Evm.readBytes, Evm.writeWord, Evm.writeBytes, Nat.not_le.mpr firstFour, first]
-    · rw [List.getElem_append_right (by simpa using Nat.le_of_not_gt firstFour)]
-      simp [Evm.readBytes, Evm.writeWord, Evm.writeBytes, Nat.le_of_not_gt firstFour, inside]
+/-- A `uint8` holding the word `w`. The public constructor `uint8(w)` checks the width; the
+private one, used here, does not. -/
+noncomputable abbrev u8Value (w : Word) : Value :=
+  .constructed ⟨⟨Sol.Std.unsigned.uint8.id, 0⟩, [], [.word], TypeSystem.Ty.nominal Sol.Std.unsigned.uint8.id []⟩ [.word w]
+
+def u8Max : Word := Word.ofNatModulo 0xff
+
+/-- The sum is at most 255 and did not wrap. -/
+abbrev U8Fits (a b : Word) : Prop := AddFits a b ∧ a.add b ≤ u8Max
 
 @[solcore_eval] theorem atMostMax (x : Word) : x ≤ Word.maximum := by
   have hx := x.isLt
@@ -64,29 +72,18 @@ section
 variable {p : SourceSemantics.Program} (ext : Sol.Std.program.Extends p)
 include ext
 
-@[solcore_law] theorem mstore_zero (v : Word) (h : Heap) :
-    CallOutcome (applyFunction p Mstore.instantiation [] [.word Word.zero, .word v]) h (.ok .unit)
-      { h.evm with memory := Evm.writeWord h.evm.memory 0 v, memorySize := max h.evm.memorySize 32 } := by
-  apply OpcodeLaw.mstore ext
-  rfl
+@[solcore_law] theorem uintAbs_law (x : Word) (h : Heap) :
+    CallOutcome (invokeBody p (UintAbs.body p) [] [.word x]) h (.ok (uintValue x)) h.evm := by
+  solcore_run UintAbs [wrapped]
 
-@[solcore_law] theorem mstore_four (v : Word) (h : Heap) :
-    CallOutcome (applyFunction p Mstore.instantiation [] [.word (Word.ofNatModulo 4), .word v]) h
-      (.ok .unit) { h.evm with memory := Evm.writeWord h.evm.memory 4 v, memorySize := max h.evm.memorySize 64 } := by
-  apply OpcodeLaw.mstore ext
-  rfl
+@[solcore_law] theorem uintMax_law (h : Heap) :
+    CallOutcome (invokeBody p (UintMax.body p) [] []) h (.ok (uintValue Word.maximum)) h.evm := by
+  solcore_run UintMax [wrapped]
+  exact ⟨rfl, [], by simp⟩
 
-@[solcore_law] theorem revert_36 (h : Heap) :
-    CallOutcome (applyFunction p RevertOp.instantiation [] [.word Word.zero, .word (Word.ofNatModulo 36)]) h
-      (.error (.fault (.halted (.revert (Evm.readBytes h.evm.memory 0 36)))))
-      {h.evm with memorySize := max h.evm.memorySize 64} := by
-  apply OpcodeLaw.revertOp ext
-  rfl
-
-@[solcore_law] theorem panic_law (code : Word) (h : Heap) :
-    CallOutcome (applyFunction p Panic.instantiation [] [.word code]) h
-      (.error (.fault (.halted (.revert (panicBytes code))))) (panicState code h.evm) := by
-  solcore_run Panic [← panicSelector.eq_def, panic_read, panicState, Nat.max_assoc]
+@[solcore_law] theorem numMax_law (h : Heap) :
+    CallOutcome (invokeBody p (NumMax.body p) NumMax.evidence []) h (.ok (uintValue Word.maximum)) h.evm := by
+  solcore_run NumMax
 
 @[solcore_law] theorem checkedAdd_law (a b m : Word) (h : Heap) :
     let fits := decide (AddFits a b ∧ a.add b ≤ m)
@@ -106,24 +103,35 @@ include ext
     solcore_run CheckedSub [low, SubFits, checkedResult, checkedState, arithmeticCode,
       show (b ≤ a) ↔ ¬ (a < b) from Iff.symm Fin.not_lt]
 
-@[solcore_law] theorem uintAbs_law (x : Word) (h : Heap) :
-    CallOutcome (invokeBody p (UintAbs.body p) [] [.word x]) h (.ok (uintValue x)) h.evm := by
-  solcore_run UintAbs [wrapped]
-
-@[solcore_law] theorem uintRep_law (x : Word) (h : Heap) :
-    CallOutcome (invokeBody p (UintRep.body p) [] [uintValue x]) h (.ok (.word x)) h.evm := by
-  solcore_run UintRep [uintValue, wrapped]
-
 @[solcore_law] theorem uintAdd_law (a b : Word) (h : Heap) :
     CallOutcome (invokeBody p (UintAdd.body p) [] [uintValue a, uintValue b]) h
       (checkedResult (decide (AddFits a b)) (uintValue (a.add b))) (checkedState (decide (AddFits a b)) h.evm) := by
   by_cases ok : AddFits a b <;>
     solcore_run UintAdd [checkedResult, checkedState, ok]
 
+@[solcore_law] theorem numAdd_law (a b : Word) (h : Heap) :
+    CallOutcome (invokeBody p (NumAdd.body p) NumAdd.evidence [uintValue a, uintValue b]) h
+      (checkedResult (decide (AddFits a b)) (uintValue (a.add b))) (checkedState (decide (AddFits a b)) h.evm) := by
+  by_cases ok : AddFits a b <;> solcore_run NumAdd [checkedResult, checkedState, ok]
+
 @[solcore_law] theorem uintSub_law (a b : Word) (h : Heap) :
     CallOutcome (invokeBody p (UintSub.body p) [] [uintValue a, uintValue b]) h
       (checkedResult (decide (SubFits a b)) (uintValue (a.sub b))) (checkedState (decide (SubFits a b)) h.evm) := by
   by_cases ok : SubFits a b <;> solcore_run UintSub [checkedResult, checkedState, ok]
+
+
+@[solcore_law] theorem u8Rep_law (x : Word) (h : Heap) :
+    CallOutcome (invokeBody p (U8Rep.body p) [] [u8Value x]) h (.ok (.word x)) h.evm := by
+  solcore_run U8Rep
+
+@[solcore_law] theorem u8Add_law (a b : Word) (h : Heap) :
+    CallOutcome (invokeBody p (U8Add.body p) [] [u8Value a, u8Value b]) h
+      (checkedResult (decide (U8Fits a b)) (u8Value (a.add b))) (checkedState (decide (U8Fits a b)) h.evm) := by
+  by_cases ok : U8Fits a b
+  · have parts : AddFits a b ∧ a.add b ≤ Word.ofNatModulo 0xff := ok
+    solcore_run U8Add [checkedResult, checkedState, ok, parts, u8Max]
+  · have parts : ¬ (a ≤ a.add b ∧ a.add b ≤ Word.ofNatModulo 0xff) := ok
+    solcore_run U8Add [checkedResult, checkedState, ok, parts, u8Max]
 
 theorem uintAdd_returns (a b : Word) (s : Evm.State) (ok : AddFits a b) :
     Returns p (UintAdd.body p) [] [uintValue a, uintValue b] s (uintValue (a.add b)) s := by
@@ -141,17 +149,21 @@ theorem uintSub_reverts (a b : Word) (s : Evm.State) (under : ¬ SubFits a b) :
     Reverts p (UintSub.body p) [] [uintValue a, uintValue b] s (panicBytes arithmeticCode) := by
   solcore_result UintSub [checkedResult, checkedState, under]
 
-theorem panic_reverts (code : Word) (s : Evm.State) :
-    Reverts p (Panic.body p) [] [.word code] s (panicBytes code) := by
-  solcore_result Panic
-
 theorem uintRep_returns (x : Word) (s : Evm.State) :
-    Returns p (UintRep.body p) [] [uintValue x] s (.word x) s := by
-  solcore_result UintRep
+    Returns p (RepUint.body p) [] [uintValue x] s (.word x) s := by
+  solcore_result RepUint
 
 theorem uintAbs_returns (x : Word) (s : Evm.State) :
     Returns p (UintAbs.body p) [] [.word x] s (uintValue x) s := by
   solcore_result UintAbs
+
+theorem u8Add_returns (a b : Word) (s : Evm.State) (ok : U8Fits a b) :
+    Returns p (U8Add.body p) [] [u8Value a, u8Value b] s (u8Value (a.add b)) s := by
+  solcore_result U8Add [checkedResult, checkedState, ok]
+
+theorem u8Add_reverts (a b : Word) (s : Evm.State) (over : ¬ U8Fits a b) :
+    Reverts p (U8Add.body p) [] [u8Value a, u8Value b] s (panicBytes arithmeticCode) := by
+  solcore_result U8Add [checkedResult, checkedState, over]
 end
 
 open Determinism in
@@ -168,7 +180,7 @@ private theorem subFrame : FrameAdmitted std (UintSub.body std).context (UintSub
   std_method_frame Sol.Std.std.«impl#Sub<uint256>».signature Sol.Std.std.«impl#Sub<uint256>».sub.signature
     Sol.Std.std.Sub.signature Sol.Std.std.«impl#Sub<uint256>».sub.definition 0
 
-private theorem repFrame : FrameAdmitted std (UintRep.body std).context (UintRep.body std).source :=
+private theorem repFrame : FrameAdmitted std (RepUint.body std).context (RepUint.body std).source :=
   std_method_frame Sol.Std.std.«impl#Typedef<uint256,word>».signature
     Sol.Std.std.«impl#Typedef<uint256,word>».rep.signature Sol.Std.std.Typedef.signature
     Sol.Std.std.«impl#Typedef<uint256,word>».rep.definition 1
@@ -178,10 +190,9 @@ private theorem absFrame : FrameAdmitted std (UintAbs.body std).context (UintAbs
     Sol.Std.std.«impl#Typedef<uint256,word>».abs.signature Sol.Std.std.Typedef.signature
     Sol.Std.std.«impl#Typedef<uint256,word>».abs.definition 0
 
-/-- Every run of `panic(code)` reverts with Solidity's `Panic(code)` data. -/
-theorem panic_every (code : Word) (s : Evm.State) :
-    EntryRevertsExact std (Panic.body std) [] [.word code] s (panicBytes code) :=
-  Reverts.atEntryExact catalog (std_function_frame Panic) rfl (panic_reverts (.refl _) code s)
+private theorem u8AddFrame : FrameAdmitted std (U8Add.body std).context (U8Add.body std).source :=
+  std_method_frame Sol.Std.unsigned.«impl#Add<uint8>».signature Sol.Std.unsigned.«impl#Add<uint8>».add.signature
+    Sol.Std.std.Add.signature Sol.Std.unsigned.«impl#Add<uint8>».add.definition 0
 
 /-- When `a + b` fits in 256 bits, every run of `uint256`'s `+` returns the sum and leaves
 the state as it was. -/
@@ -206,7 +217,7 @@ theorem uintSub_underflow_every (a b : Word) (s : Evm.State) (under : ¬ SubFits
 
 /-- Every run of `Typedef.rep` on `uint256(x)` returns `x`. -/
 theorem uintRep_every (x : Word) (s : Evm.State) :
-    EntryReturns std (UintRep.body std) [] [uintValue x] s (.word x) s :=
+    EntryReturns std (RepUint.body std) [] [uintValue x] s (.word x) s :=
   Returns.atEntry catalog repFrame rfl (uintRep_returns (.refl _) x s)
 
 /-- Every run of `Typedef.abs` on a word `x` returns `uint256(x)`: with `uintRep_every`,
@@ -215,4 +226,14 @@ theorem uintAbs_every (x : Word) (s : Evm.State) :
     EntryReturns std (UintAbs.body std) [] [.word x] s (uintValue x) s :=
   Returns.atEntry catalog absFrame rfl (uintAbs_returns (.refl _) x s)
 
-end StdProofs
+/-- When `a + b ≤ 255`, every run of `uint8`'s `+` returns the sum and leaves the state. -/
+theorem u8Add_every (a b : Word) (s : Evm.State) (ok : U8Fits a b) :
+    EntryReturns std (U8Add.body std) [] [u8Value a, u8Value b] s (u8Value (a.add b)) s :=
+  Returns.atEntry catalog u8AddFrame rfl (u8Add_returns (.refl _) a b s ok)
+
+/-- Otherwise every run of `uint8`'s `+` reverts with `Panic(0x11)`. -/
+theorem u8Add_overflow_every (a b : Word) (s : Evm.State) (over : ¬ U8Fits a b) :
+    EntryRevertsExact std (U8Add.body std) [] [u8Value a, u8Value b] s (panicBytes arithmeticCode) :=
+  Reverts.atEntryExact catalog u8AddFrame rfl (u8Add_reverts (.refl _) a b s over)
+
+end Solcore.Prove.StdLaws

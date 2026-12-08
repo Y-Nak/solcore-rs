@@ -1,4 +1,5 @@
-import StdProofs.Widths
+import StdProofs.Values
+import StdProofs.Frame
 
 /-! A word in storage: `CanStore<storage<word>, word>`'s `store` and `load`. `store` has an
 assumption of its own, `storage<word>: CanWrite<word>`, which its caller proves and its body

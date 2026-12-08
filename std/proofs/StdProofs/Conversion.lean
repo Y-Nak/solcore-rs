@@ -1,33 +1,31 @@
-import StdProofs.Uint8
-import StdProofs.Frame
+import StdProofs.Arithmetic
+import StdProofs.Derive
 
-/-! The width-checking constructors `uint8(w)`, `int8(w)`, `address(w)` and `bytes4(w)`: a
-clean word gives the value, a dirty one reverts with the four bytes of the custom error. Each
-shares its name with its type, and loads under `….function`. -/
+/-! Conversions and checks: `and`, `checkedIntegerWord`, `int8`'s literal and representation, and
+the width-checking constructors `uint8(w)`, `int8(w)`, `address(w)` and `bytes4(w)` with the two
+`Typedef.abs` that call them: a clean word gives the value, a dirty one reverts with the four
+bytes of the custom error (`require`, `revertWithError`). Each checking constructor shares its
+name with its type, and loads under `….function`. -/
 
-open Solcore Solcore.Prove Solcore.Prove.StdLaws
-
-namespace StdProofs
+namespace Solcore.Prove.StdLaws
 open Tactic Frontend SourceInference SourceSemantics Dynamic Eval
 open Core (Word)
 
-set_option quotPrecheck false
-local notation "eqWordEvidence" => discharge Sol.Std.std.«impl#Eq<word>».signature [] []
+solcore_prepare Sol.Std.std.and.definition as AndBool
+solcore_word_rep Sol.Std.signed.«impl#Typedef<int8,word>» as RepInt8 using (wrapped Sol.Std.signed.int8.id)
+solcore_prepare Sol.Std.std.checkedIntegerWord.definition as CheckedIntegerWord
+solcore_prepare Sol.Std.signed.«impl#Int<int8>».fromInteger.definition as Int8FromInteger
 
-solcore_prepare Sol.Std.opcodes.and.definition as AndOp
-solcore_prepare Sol.Std.opcodes.signextend.definition as SignExtendOp
-solcore_prepare Sol.Std.opcodes.shr.definition as ShrOp
-solcore_prepare Sol.Std.std.eqWord.definition as EqWord
 solcore_prepare Sol.Std.std.bandWord.definition as BandWord
-solcore_prepare Sol.Std.std.«impl#Eq<word>».eq.definition as WordEq
 solcore_prepare Sol.Std.std.«impl#BitAnd<word>».band.definition as WordBand
-solcore_prepare Sol.Std.std.ne.definition as NeWord at [.word] with evidenceDictionary [eqWordEvidence]
 solcore_prepare Sol.Std.std.revertWithError.definition as RevertWithError
 solcore_prepare Sol.Std.std.require.definition as Require
 solcore_prepare Sol.Std.unsigned.uint8.function.definition as U8Of
 solcore_prepare Sol.Std.signed.int8.function.definition as I8Of
 solcore_prepare Sol.Std.std.address.function.definition as AddressOf
 solcore_prepare Sol.Std.std.bytes4.function.definition as Bytes4Of
+solcore_prepare Sol.Std.std.«impl#Typedef<address,word>».abs.definition as AddressAbs
+solcore_prepare Sol.Std.signed.«impl#Typedef<int8,word>».abs.definition as Int8Abs
 
 /-- `Error(selector)`, with its types as a body builds them. -/
 noncomputable abbrev errorValue (selector : Word) : Value :=
@@ -77,33 +75,45 @@ abbrev AddressClean (w : Word) : Prop := w.shiftRight (Word.ofNatModulo 160) = W
 abbrev Bytes4Clean (w : Word) : Prop := w.shiftRight (Word.ofNatModulo 32) = Word.zero
 
 section
-variable {p : SourceSemantics.Program} (ext : Sol.Std.program.Extends p)
+variable {p : Program} (ext : Sol.Std.program.Extends p)
 include ext
 
-@[solcore_law] theorem and_op (a b : Word) (h : Heap) :
-    CallOutcome (applyFunction p AndOp.instantiation [] [.word a, .word b]) h
-      (.ok (.word (a.bitAnd b))) h.evm := by
-  solcore_opcode AndOp at 0
+@[solcore_law] theorem and_law (a b : Bool) (h : Heap) :
+    CallOutcome (applyFunction p AndBool.instantiation [] [.bool a, .bool b]) h (.ok (.bool (a && b))) h.evm := by
+  cases a <;> cases b <;> solcore_run AndBool
 
-@[solcore_law] theorem signextend_op (a b : Word) (h : Heap) :
-    CallOutcome (applyFunction p SignExtendOp.instantiation [] [.word a, .word b]) h
-      (.ok (.word (a.signExtend b))) h.evm := by
-  solcore_opcode SignExtendOp at 0
+@[solcore_law] theorem checkedIntegerWord_law (n lo hi : Int) (h : Heap) (lower : lo ≤ n) (upper : n ≤ hi) :
+    CallOutcome (applyFunction p CheckedIntegerWord.instantiation [] [.integer n, .integer lo, .integer hi]) h
+      (.ok (.word (Word.ofIntModulo n))) h.evm := by
+  solcore_run CheckedIntegerWord [Int.not_lt.mpr lower, Int.not_lt.mpr upper]
 
-@[solcore_law] theorem shr_op (a b : Word) (h : Heap) :
-    CallOutcome (applyFunction p ShrOp.instantiation [] [.word a, .word b]) h
-      (.ok (.word (b.shiftRight a))) h.evm := by
-  solcore_opcode ShrOp at 0
+@[solcore_law] theorem checkedIntegerWord_overflow (n lo hi : Int) (h : Heap) (out : n < lo ∨ hi < n) :
+    CallOutcome (applyFunction p CheckedIntegerWord.instantiation [] [.integer n, .integer lo, .integer hi]) h
+      (.error (.fault (.halted (.revert (panicBytes (Word.ofNatModulo 0x11))))))
+      (panicState (Word.ofNatModulo 0x11) h.evm) := by
+  by_cases below : n < lo
+  · solcore_run CheckedIntegerWord [below]
+  · solcore_run CheckedIntegerWord [below, out.resolve_left below]
 
-@[solcore_law] theorem eqWord_law (a b : Word) (h : Heap) :
-    CallOutcome (applyFunction p EqWord.instantiation [] [.word a, .word b]) h
-      (.ok (.bool (decide (a = b)))) h.evm := by
-  solcore_run EqWord
+@[solcore_law] theorem int8_fromInteger_law (n : Int) (h : Heap) (lo : -128 ≤ n) (hi : n ≤ 127) :
+    CallOutcome (invokeBody p (Int8FromInteger.body p) [] [.integer n]) h
+      (.ok (wrapped Sol.Std.signed.int8.id (Word.ofIntModulo n))) h.evm := by
+  solcore_run Int8FromInteger [lo, hi, wrapped]
 
-@[solcore_law] theorem wordEq_law (a b : Word) (h : Heap) :
-    CallOutcome (invokeBody p (WordEq.body p) [] [.word a, .word b]) h
-      (.ok (.bool (decide (a = b)))) h.evm := by
-  solcore_run WordEq
+@[solcore_law] theorem int8_fromInteger_overflow (n : Int) (h : Heap) (out : n < -128 ∨ 127 < n) :
+    CallOutcome (invokeBody p (Int8FromInteger.body p) [] [.integer n]) h
+      (.error (.fault (.halted (.revert (panicBytes (Word.ofNatModulo 0x11))))))
+      (panicState (Word.ofNatModulo 0x11) h.evm) := by
+  solcore_run Int8FromInteger [out]
+
+theorem int8_fromInteger_returns (n : Int) (s : Evm.State) (lo : -128 ≤ n) (hi : n ≤ 127) :
+    Returns p (Int8FromInteger.body p) [] [.integer n] s
+      (wrapped Sol.Std.signed.int8.id (Word.ofIntModulo n)) s := by
+  solcore_result Int8FromInteger
+
+theorem int8_fromInteger_reverts (n : Int) (s : Evm.State) (out : n < -128 ∨ 127 < n) :
+    Reverts p (Int8FromInteger.body p) [] [.integer n] s (panicBytes (Word.ofNatModulo 0x11)) := by
+  solcore_result Int8FromInteger
 
 @[solcore_law] theorem bandWord_law (a b : Word) (h : Heap) :
     CallOutcome (applyFunction p BandWord.instantiation [] [.word a, .word b]) h
@@ -114,11 +124,6 @@ include ext
     CallOutcome (invokeBody p (WordBand.body p) [] [.word a, .word b]) h
       (.ok (.word (a.bitAnd b))) h.evm := by
   solcore_run WordBand
-
-@[solcore_law] theorem neWord_law (a b : Word) (h : Heap) :
-    CallOutcome (applyFunction p NeWord.instantiation NeWord.evidence [.word a, .word b]) h
-      (.ok (.bool (decide (a ≠ b)))) h.evm := by
-  solcore_run NeWord
 
 @[solcore_law] theorem revert_28_4 (h : Heap) :
     CallOutcome (applyFunction p RevertOp.instantiation [] [.word (Word.ofNatModulo 28), .word (Word.ofNatModulo 4)]) h
@@ -200,6 +205,30 @@ theorem bytes4Of_returns (w : Word) (s : Evm.State) (clean : Bytes4Clean w) :
 theorem bytes4Of_reverts (w : Word) (s : Evm.State) (dirty : ¬ Bytes4Clean w) :
     Reverts p (Bytes4Of.body p) [] [.word w] s (errorBytes dirtyBytes4) := by
   solcore_result Bytes4Of [guardedResult, guardedState, dirty]
+
+@[solcore_law] theorem addressAbs_law (w : Word) (h : Heap) :
+    CallOutcome (invokeBody p (AddressAbs.body p) [] [.word w]) h
+      (guardedResult (decide (AddressClean w)) (addressValue w) dirtyAddress)
+      (guardedState (decide (AddressClean w)) dirtyAddress h.evm) := by
+  by_cases clean : AddressClean w <;> solcore_run AddressAbs [guardedResult, guardedState, AddressClean, clean]
+
+@[solcore_law] theorem int8Abs_law (w : Word) (h : Heap) :
+    CallOutcome (invokeBody p (Int8Abs.body p) [] [.word w]) h
+      (guardedResult (decide (I8Clean w)) (i8Value w) dirtyInteger)
+      (guardedState (decide (I8Clean w)) dirtyInteger h.evm) := by
+  by_cases clean : I8Clean w <;> solcore_run Int8Abs [guardedResult, guardedState, I8Clean, clean]
+
+theorem and_returns (a b : Bool) (s : Evm.State) :
+    Returns p (AndBool.body p) [] [.bool a, .bool b] s (.bool (a && b)) s := by
+  solcore_result AndBool
+
+omit ext in
+/-- Ordinary dispatch requires a declared trait. The source judgment for literals
+is `FromIntegerMethodSelected`, which supplies this builtin method's body directly. -/
+theorem int8_fromInteger_entry (p : Program) :
+    methodEntry? p Sol.Std.signed.«impl#Int<int8>».signature.head
+      Sol.Std.signed.«impl#Int<int8>».id "fromInteger" = none := rfl
+
 end
 
 @[simp] theorem dirtyInteger_bytes : errorBytes dirtyInteger = [0x6c, 0xc5, 0x4a, 0x63] := by decide +kernel
@@ -210,6 +239,11 @@ open Determinism in
 local instance : FormAdmission := .withFaults
 open Determinism
 local notation "std" => Sol.Std.program
+
+/-- Every run of `and(x, y)` returns `x && y` and leaves the state as it was. -/
+theorem and_every (x y : Bool) (s : Evm.State) :
+    EntryReturns std (AndBool.body std) [] [.bool x, .bool y] s (.bool (x && y)) s :=
+  Returns.atEntry Sol.Std.faultCatalog (std_function_frame AndBool) rfl (and_returns (.refl _) x y s)
 
 /-- When no bit of `w` is above the low eight, every run of `uint8(w)` returns the value holding `w` and leaves the state. -/
 theorem u8Of_every (w : Word) (s : Evm.State) (clean : U8Clean w) :
@@ -255,4 +289,5 @@ theorem bytes4Of_dirty_every (w : Word) (s : Evm.State) (dirty : ¬ Bytes4Clean 
   have run := Reverts.atEntryExact Sol.Std.faultCatalog (std_function_frame Bytes4Of) rfl (bytes4Of_reverts (.refl _) w s dirty)
   rwa [dirtyBytes4_bytes] at run
 
-end StdProofs
+
+end Solcore.Prove.StdLaws

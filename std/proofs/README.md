@@ -20,3 +20,4 @@ names, in namespace `Solcore.Prove.StdLaws`. The base layers are `Opcodes`,
 `StringAllocation`, `Outside` and `Values`; `Derive` adds the commands `solcore_derive` and
 `solcore_word_rep`. Each assembly wrapper of `std.opcodes` is prepared
 once and has one law tagged `@[solcore_law]`.
+The arithmetic family is `Pure`, `Scalar`, `Comparison`, `Panic`, `Arithmetic` and `Conversion`.
