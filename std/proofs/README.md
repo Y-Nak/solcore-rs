@@ -51,3 +51,4 @@ guards before a callback (call value, reader range; a selector's revert is `Conv
 `ABI/Encode`, `ABI/Output` and `ABI/Compose` encode one-word results and return them;
 `ABI/Decode`, `ABI/Pairs`, `ABI/Arguments`, `ABI/Wire` and `ABI/Truncated` decode flat arguments
 from calldata (a dirty address reverts through the checking `address(w)`).
+`ABI/Selected` composes them into the four global callback codecs the public entry uses.
