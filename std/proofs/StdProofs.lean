@@ -42,3 +42,7 @@ import StdProofs.EntryFallback
 import StdProofs.EntryWire
 import StdProofs.EntryDispatch
 import StdProofs.ABI.Selected
+import StdProofs.Field
+import StdProofs.Entry
+import StdProofs.Entry.Observation
+import StdProofs.Entry.Command

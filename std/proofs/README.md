@@ -52,3 +52,9 @@ guards before a callback (call value, reader range; a selector's revert is `Conv
 `ABI/Decode`, `ABI/Pairs`, `ABI/Arguments`, `ABI/Wire` and `ABI/Truncated` decode flat arguments
 from calldata (a dirty address reverts through the checking `address(w)`).
 `ABI/Selected` composes them into the four global callback codecs the public entry uses.
+
+A proofs project imports two tools from here, moved from solcore-lean with their command names:
+- `Field` gives `solcore_field`, a contract field's accessor and its storage reference.
+- `Entry/Command` gives `solcore_prepare_entry`, `solcore_entry` and `solcore_dispatch`. They
+  certify a contract's runtime over the dispatch family and lift a method's theorem to it.
+  `Entry/Observation` holds the certificate's every-run revert.
