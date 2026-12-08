@@ -12,5 +12,8 @@ import StdProofs.Comparison
 import StdProofs.Panic
 import StdProofs.Arithmetic
 import StdProofs.Conversion
+import StdProofs.Generic
+import StdProofs.Instances
+import StdProofs.PairOrder
 import StdProofs.Signatures
 import StdProofs.Storage

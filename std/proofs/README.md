@@ -27,3 +27,7 @@ The arithmetic family is `Pure`, `Scalar`, `Comparison`, `Panic`, `Arithmetic` a
 method spellings and selectors. A selector's arguments are spelled through `MethodFields`:
 `solcore_fields_leaf`, `solcore_fields_pair` and `solcore_fields_tuple` build the arguments'
 package for `solcore_selector`.
+
+The generic family is `Generic`, `Instances` and `PairOrder`: laws of generic bodies at every
+admitted type, and the commands `solcore_storage_rep`, `solcore_size_pair`, `solcore_size_sum`,
+`solcore_size_mapping`, `solcore_mapping` and `solcore_pair_order`.
