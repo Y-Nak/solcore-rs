@@ -58,3 +58,9 @@ A proofs project imports two tools from here, moved from solcore-lean with their
 - `Entry/Command` gives `solcore_prepare_entry`, `solcore_entry` and `solcore_dispatch`. They
   certify a contract's runtime over the dispatch family and lift a method's theorem to it.
   `Entry/Observation` holds the certificate's every-run revert.
+
+`StdProofsTest` tests these tools over three contracts compiled at this std, whose documents are
+in `StdProofsTest/fixtures`. Each test pins its document's hash, and each document pins std's:
+after a change to std's `.sol` files, run `StdProofsTest/fixtures/regenerate.sh` with the
+compiler. The ERC20's source is kept there as `minierc20.sol.txt`, because a `.sol` file under
+`std/` joins std's library.

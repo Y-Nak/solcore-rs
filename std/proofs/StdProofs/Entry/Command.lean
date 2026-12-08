@@ -239,6 +239,9 @@ elab "solcore_dispatch " cert:ident "[" row:str "]" " using " spec:ident : tacti
     let remaining ← try goal.apply proof catch _ =>
       throwError "runtime entry statement does not match {cert}[{row}] using {spec}"
     replaceMainGoal remaining
-    evalTactic (← `(tactic| all_goals assumption))
+    -- A premise is first matched up to reducible unfolding: at default transparency two
+    -- `AddressClean` premises over different words unfold `Word.shiftRight` until the
+    -- recursion limit. The plain `assumption` stays as the fallback.
+    evalTactic (← `(tactic| all_goals first | with_reducible assumption | assumption))
 
 end Solcore.Prove.Project.Entry

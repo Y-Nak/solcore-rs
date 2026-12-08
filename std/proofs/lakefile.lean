@@ -27,3 +27,16 @@ lean_lib Sol where
   srcDir := ".solcore"
   globs := #[.submodules `Sol]
   needs := #[solcoreDocuments]
+
+/-- The contract documents the entry tests load: an input of each test module, so that a
+regenerated document rebuilds them. -/
+input_dir stdProofsTestFixtures where
+  path := "StdProofsTest/fixtures"
+  filter := .extension "json"
+
+/-- The entry commands' tests, over three contracts compiled at this std
+(`StdProofsTest/fixtures/regenerate.sh`). A default target, so `solcore prove` checks it. -/
+@[default_target]
+lean_lib StdProofsTest where
+  globs := #[.submodules `StdProofsTest]
+  needs := #[stdProofsTestFixtures]
